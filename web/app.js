@@ -174,7 +174,7 @@ export async function start(root, options = {}) {
           if(frame.view.deep && (work.ddIterations || work.perturbIterations || work.fixedIterations))
             slot.warmPath=usePreciseSeries(frame.view,options)?'series':frame.view.perturb?'perturb':'local';
           frame.precisionHint = Math.max(frame.precisionHint || 0, data.precisionBits || 0);
-          frame.queue.observe(data.timing?.computeMilliseconds,data.width*data.height);
+          frame.queue.observe(data.timing?.computeMilliseconds,data.width*data.height,data.timing?.setupMilliseconds);
           frame.tileTimes.push(data.timing?.computeMilliseconds || 0);
           frame.workerMilliseconds += data.timing?.computeMilliseconds || 0;
           frame.copyMilliseconds += data.timing?.copyMilliseconds || 0;

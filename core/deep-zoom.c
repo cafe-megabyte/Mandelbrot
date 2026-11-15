@@ -598,6 +598,51 @@ unsigned deep_finish(void) {
     }
     return count;
 }
+/* Colour certificate (T1). The DD, double/Extended and DD perturbation stages
+ * stop once their error bound exceeds orbit_tolerance*|z|. That bound needs to
+ * be tight only for the result: every escape decision is still proved (see
+ * escape_spread and perturb_margin), and the palette index of an escaped pixel
+ * is accepted only if it provably equals the index of the exact magnitude.
+ *
+ * Let G(m)=96(n+1-log2(log2(m)/2)), the exact phase whose floor is the index.
+ * For m>=3.98, |G'(m)|=96/(m ln(m) ln 2)<25.3 <= colour_slope. The computed
+ * phase s=colour_phase(n,mc) differs from G(mc) by <96(2.8e-8)+(n+2)*2^-45:
+ * colour_log2 errs by <1.6e-8 (series tail t^15/(15(1-t^2))*2/ln 2 with
+ * t<=1/3, plus rounding; measured maximum 1.49e-8), the outer argument is
+ * >=0.99 so the inner error adds <1.2e-8, and the additions and the final
+ * product round relative to n+2. colour_reserve allows 2.8 times that.
+ * With spread >= |mc-m| for the exact magnitude m, both magnitudes are
+ * >=3.98 (spread<2^-7 and mc>=4-spread, see escape_spread), so
+ * |s-G(m)| < colour_slope*spread+colour_reserve(n) = r. If the fractional part
+ * of s lies in (r,1-r), floor(s)=floor(G(m)). Otherwise the pixel is uncertain
+ * and goes to the next stage, unless colour_slope*spread <= 2^-17: then the
+ * colour formula's own reserve, not the orbit, prevents the proof, no later
+ * stage can provide it (they share the formula), and the pixel is accepted as
+ * before T1 (its orbit is then more accurate than the old 2^-30 tolerance gave).
+ * This occurs where the exact phase lies on an index boundary, e.g. escapes
+ * with |z|^2 just above 4 (phase 96n): a quarter of the boundary-80 frame. The
+ * fixed-point stage (relative 2^-48) keeps the previous acceptance without a
+ * certificate. n==limit is black, as before. */
+#define ORBIT_TOLERANCE 0x1p-16
+static const double orbit_tolerance=ORBIT_TOLERANCE,colour_slope=26;
+static inline double colour_reserve(unsigned n){return 0x1p-17+(double)(n+2)*0x1p-43;}
+static inline __attribute__((always_inline)) int certified_colour(unsigned n,double magnitude,double spread,uint32_t *pixel){
+    if(n==limit){*pixel=UINT32_C(0xff000000);return 1;}
+    if(!(spread<0x1p-7))return 0;
+    /* Exactly colour(): floor of colour_phase, masked into the palette. The
+     * subtraction is exact (Sterbenz) for the positive phases that occur. */
+    double phase=colour_phase(n,magnitude),index=__builtin_floor(phase),fractional=phase-index;
+    double orbit=colour_slope*spread*(1+0x1p-40),reserve=orbit+colour_reserve(n);
+    if(!(fractional>reserve && fractional<1-reserve) && orbit>0x1p-17)return 0;
+    *pixel=palette[(unsigned)(int64_t)index&4095u];return 1;
+}
+/* Bound on |mc-|z|^2| for a computed magnitude mc=fl(xr^2+xi^2) (or the DD
+ * sum's high part) of a point x with |x-z|<=e: |z|^2 lies within e(2|x|+e)
+ * of |x|^2, |x|<=anorm(1+2^-50), and mc errs by <2^-50 mc. The final factor
+ * covers this expression's own roundings. */
+static inline double magnitude_spread(double e,double anorm,double magnitude){
+    return (e*(2*anorm*(1+0x1p-50)+e)+0x1p-50*magnitude)*(1+0x1p-40);
+}
 /* Compensated 106-bit arithmetic is faster than limb multiplication in the
  * intermediate range. A propagated rounding bound sends uncertain pixels to
  * the full fixed-point path. No fused/fast-math operations are required. */
@@ -634,12 +679,16 @@ static inline __attribute__((always_inline)) uint32_t dd_pixel_impl(Extended dc,
         cached_xx=dd_multiply(x,x);cached_yy=dd_multiply(y,y);
         DoubleDouble mag=dd_add(cached_xx,cached_yy);
         norm=__builtin_sqrt(x.hi*x.hi+y.hi*y.hi);
-        if(error>0x1p-32*(norm+0x1p-100)){*certain=0;return dd_result(0,n);}
+        if(error>orbit_tolerance*(norm+0x1p-100)){*certain=0;return dd_result(0,n);}
         DoubleDouble margin=dd_add(mag,(DoubleDouble){-4,0});
         if(absd(margin.hi)+absd(margin.lo)<=error*(2*norm+error) && (margin.hi||margin.lo||error)){
             *certain=0;return dd_result(0,n);
         }
-        if(margin.hi>0 || (!margin.hi && margin.lo>0))return dd_result(colour(n,mag.hi+mag.lo),n);
+        if(margin.hi>0 || (!margin.hi && margin.lo>0)){
+            uint32_t pixel=0;double magnitude=mag.hi+mag.lo;
+            if(!certified_colour(n,magnitude,magnitude_spread(error,norm,magnitude),&pixel))*certain=0;
+            return dd_result(pixel,n);
+        }
     }
     return dd_result(UINT32_C(0xff000000),limit);
 }
@@ -728,7 +777,7 @@ static inline __attribute__((always_inline)) void dd_batch_step(DDBatch *b,DDVec
     b->xx=dl_multiply(b->x,b->x);b->yy=dl_multiply(b->y,b->y);
     *mag=dl_add(b->xx,b->yy);
     b->norm=dv_sqrt(dv_add(dv_mul(b->x.hi,b->x.hi),dv_mul(b->y.hi,b->y.hi)));
-    DDVector tolerance=dv_mul(dv_splat(0x1p-32),dv_add(b->norm,dv_splat(0x1p-100)));
+    DDVector tolerance=dv_mul(dv_splat(orbit_tolerance),dv_add(b->norm,dv_splat(0x1p-100)));
     DDLanes margin=dl_add(*mag,(DDLanes){dv_splat(-4),dv_splat(0)});
     DDVector zero=dv_splat(0);
     DDVector close=dv_le(dv_add(dv_abs(margin.hi),dv_abs(margin.lo)),dv_mul(b->error,dv_add(dv_mul(dv_splat(2),b->norm),b->error)));
@@ -781,8 +830,12 @@ static unsigned dd_batch(uint16_t *pending,unsigned count){
             unsigned n=(unsigned)(tick-start[lane]);
             if(uncertain&bit){deep_dd_iterations+=n;pending[uncertain_count++]=(uint16_t)slot[lane];refill|=bit;}
             else if(escaped&bit){
-                DDLanes *m=lane<2?&m0:&m1;
-                deep_dd_iterations+=n;output[slot[lane]]=colour(n,dv_get(m->hi,lane&1)+dv_get(m->lo,lane&1));refill|=bit;
+                DDLanes *m=lane<2?&m0:&m1;const DDBatch *b=&batch[lane>>1];
+                double magnitude=dv_get(m->hi,lane&1)+dv_get(m->lo,lane&1);uint32_t pixel=0;
+                deep_dd_iterations+=n;refill|=bit;
+                if(certified_colour(n,magnitude,magnitude_spread(dv_get(b->error,lane&1),dv_get(b->norm,lane&1),magnitude),&pixel))
+                    output[slot[lane]]=pixel;
+                else pending[uncertain_count++]=(uint16_t)slot[lane];
             }else if(n==limit){deep_dd_iterations+=n;output[slot[lane]]=UINT32_C(0xff000000);refill|=bit;}
         }
     }
@@ -1122,10 +1175,11 @@ static uint32_t fixed_pixel(Extended dc) {
 }
 /* DD (106 bits) is tried only where it can succeed. A pixel reaches this
  * point because the perturbation bound, injected at 2^-48|dc| per step,
- * exceeded 2^-30|z|; DD injects about 2^-96|c| instead and has to stay below
- * 2^-32|z| under the same amplification. With |dc| near the spacing 2^e this
- * fails whenever 2^-48 2^e is below about 2^-94, i.e. from e near -46 on.
- * Measured with the tighter bound: every DD attempt failed at 2^-64, almost
+ * exceeded orbit_tolerance*|z|; DD injects about 2^-96|c| instead and has to
+ * stay below the same tolerance under the same amplification. With |dc| near
+ * the spacing 2^e this fails whenever 2^-48 2^e is below about 2^-94, i.e. from
+ * e near -46 on, independently of the tolerance. Measured before T1 with the
+ * tighter perturbation bound: every DD attempt failed at 2^-64, almost
  * every one succeeded at 2^-48. Below the threshold the fixed-point orbit is
  * used directly; results are unchanged, only lost DD work is avoided. */
 #define DD_FALLBACK_MIN_EXPONENT (-52)
@@ -1179,11 +1233,32 @@ static inline uint32_t perturb_result(uint32_t pixel,unsigned iterations){deep_p
  * The BLA branch is unchanged: its amplification comes from the certified
  * block remainder, not from the triangle bound replaced here. */
 static inline Extended bound_norm_ext(Extended a){return ext(__builtin_sqrt(a.r*a.r+a.i*a.i)*(1+0x1p-46),0,a.e);}
+/* Bound on |mc-|z|^2| for a perturbation step (computed magnitude mc, norm
+ * anorm). E bounds the offset error |t-d|. The computed point fl(Zs+t) is
+ * further off z by the sample error |zeta|<2.2u|Zs|<14u (|Zs|<=6), the dropped
+ * DD low parts (<2u(|Zs|+|t|)) and the sum's rounding (<2u|x|);
+ * 2^-47(|x|+4)=64u(|x|+4) covers all of them, with |t|<=|x|+6.
+ *
+ * Escape decisions (T1): where |mc-4| > this spread, |z|^2-4 has the sign of
+ * mc-4 and the stage decides directly; otherwise perturb_margin decides from
+ * the precise reference margin. The test is per pixel, so the expensive margin
+ * runs only where the pixel's own error requires it (a fixed band of 1e-3
+ * cost boundary-80/100 10-13%). The stages continue only while
+ * E < orbit_tolerance*|x|; with orbit_tolerance <= 2^-14, |mc-4| <= spread
+ * then implies spread < 8.1*2^-14 < 5e-4 and |z|^2 within 1e-3 of 4.
+ * (Before T1: tolerance 2^-30 and a fixed band of 1e-7.) */
+static inline __attribute__((always_inline)) double escape_spread(double E,double anorm,double magnitude){
+    return magnitude_spread(E+0x1p-47*(anorm+4),anorm,magnitude);
+}
+/* The interleaved kernel's cheap superset of these events: every lane with
+ * mc > 4 - event_band; event_band exceeds every spread above (5e-4). */
+static const double event_band=1e-3;
 /* Near the bailout circle decide |Z+delta|^2-4 from the precise reference
  * margin. Returns 1 for a certain escape, 0 for certainly bounded, -1 otherwise.
  *
- * Here |z|^2 is within 1e-7 of 4, |Zs|<=2 for m<count and |Zs|<=6 at m=count,
- * so |t|<=|z|+|Zs|<9. Using Zs instead of Z* in the cross term costs
+ * Here |z|^2 is within 1e-3 of 4 (escape_spread), so 1.99<|z|<2.001; |Zs|<=2
+ * for m<count and |Zs|<=6 at m=count, so |t|<=|z|+|Zs|<9. (These constants
+ * hold while |z|>1.96.) Using Zs instead of Z* in the cross term costs
  * 2|zeta t|<4.4u|Zs||t|; the cross and square products, the three-limb margin
  * and both sums round by <12u|Zs||t|+6u|t|^2+2u|margin|, using
  * |margin_ref|<=2|cross|+|t|^2+|margin| for the cancelling case. All of this
@@ -1203,6 +1278,12 @@ static inline __attribute__((always_inline)) int perturb_margin(unsigned m,Exten
     if(!less_ext(uncertainty,size))return -1;
     return margin.r>0;
 }
+/* Upper bounds (as doubles) on the radii of the first-level BLA blocks, 0 for
+ * an empty block. perturb_choose takes no block at all unless its first level
+ * passes reach<radius, so reach>=bla_radius0[j] proves that a due check at
+ * block j chooses nothing. Radii below 2^-1000 are bounded by 2^-1000. */
+static double *bla_radius0;
+static unsigned bla_count0;
 /* Copy the stored orbit into plain doubles behind the limb workspace. The
  * conversion is exact for normal results; an underflowing sample changes by
  * less than 2^-1074, which the double path's absolute 2^-1060 term covers. */
@@ -1210,9 +1291,9 @@ static int prepare_orbit_double(void){
     if(orbit_double_ready)return 1;
     size_t data=deep_data_size();
     uint64_t offset=((uint64_t)data+(uint64_t)digits*18*sizeof(uint32_t)+15)&~(uint64_t)15;
-    unsigned count=deep_header->count;
+    unsigned count=deep_header->count,blocks=deep_header->levels?deep_header->length[0]:0;
     /* One extra zero sample: idle interleaved lanes gather orbit[1]. */
-    uint64_t needed=offset+((uint64_t)count+2)*2*sizeof(double);
+    uint64_t needed=offset+((uint64_t)count+2)*2*sizeof(double)+(uint64_t)blocks*sizeof(double);
     if(needed>UINT32_MAX-65536u || !reserve_arena((size_t)needed))return 0;
     map_arena(data,reference_limit);
     orbit_double=(double *)(arena+offset);
@@ -1221,6 +1302,13 @@ static int prepare_orbit_double(void){
         orbit_double[2*j]=orbit[j].r*s;orbit_double[2*j+1]=orbit[j].i*s;
     }
     orbit_double[2*count+2]=orbit_double[2*count+3]=0;
+    bla_radius0=orbit_double+2*count+4;bla_count0=blocks;
+    for(unsigned j=0;j<blocks;++j){
+        const Approximation *b=approximations+deep_header->offset[0]+j;
+        double radius=0;
+        if(b->steps && b->radius.r)radius=b->radius.e< -1000?0x1p-1000:b->radius.e>1000?__builtin_inf():b->radius.r*power_two(b->radius.e);
+        bla_radius0[j]=radius;
+    }
     orbit_double_ready=1;return 1;
 }
 /* The same recurrence and bound as perturb_pixel in plain doubles. Unlike
@@ -1312,12 +1400,17 @@ static inline __attribute__((always_inline)) int perturb_finish(PerturbState *p,
     p->Zr=z[2*p->m];p->Zi=z[2*p->m+1];
     double xr=p->Zr+p->dr,xi=p->Zi+p->di,magnitude=xr*xr+xi*xi,anorm=__builtin_sqrt(magnitude);
     p->znorm=anorm*(1+0x1p-46);
-    if(!(p->error<0x1p-30*anorm))return 2;
-    if(absd(magnitude-4)<1e-7){
-        int escaped=perturb_margin(p->m,ext(p->dr,p->di,0),ext(anorm*(1+0x1p-50),0,0),ext(p->error,0,0));
-        if(escaped<0)return 2;
-        if(escaped){*pixel=colour(p->n,magnitude);return 1;}
-    }else if(magnitude>4){*pixel=colour(p->n,magnitude);return 1;}
+    if(!(p->error<orbit_tolerance*anorm))return 2;
+    /* Below 4-event_band the step is certainly bounded (see event_band). */
+    if(magnitude>4-event_band){
+        int escaped=magnitude>4;
+        double spread=escape_spread(p->error,anorm,magnitude);
+        if(!(absd(magnitude-4)>spread)){
+            escaped=perturb_margin(p->m,ext(p->dr,p->di,0),ext(anorm*(1+0x1p-50),0,0),ext(p->error,0,0));
+            if(escaped<0)return 2;
+        }
+        if(escaped)return certified_colour(p->n,magnitude,spread,pixel)?1:2;
+    }
     p->dn2=p->dr*p->dr+p->di*p->di;
     if(p->m>=deep_header->count || magnitude<p->dn2){
         p->error+=0x1p-48*(anorm+__builtin_sqrt(p->dn2))*(1+0x1p-50);
@@ -1385,8 +1478,10 @@ static inline __attribute__((always_inline)) unsigned perturb_lanes_step(Perturb
     DDVector xr=dv_add(Zr,dr),xi=dv_add(Zi,di),magnitude=dv_add(dv_mul(xr,xr),dv_mul(xi,xi)),anorm=dv_sqrt(magnitude);
     v->znorm=dv_mul(anorm,dv_splat(1+0x1p-46));
     DDVector dn2=dv_add(dv_mul(dr,dr),dv_mul(di,di));
-    DDVector events=dv_or(dv_or(dv_not(dv_lt(v->error,dv_mul(dv_splat(0x1p-30),anorm))),
-        dv_lt(dv_abs(dv_sub(magnitude,dv_splat(4))),dv_splat(1e-7))),dv_or(dv_gt(magnitude,dv_splat(4)),dv_lt(magnitude,dn2)));
+    /* Superset of perturb_finish's events (see event_band); extra events
+     * only cost time, perturb_finish repeats the exact scalar decisions. */
+    DDVector events=dv_or(dv_or(dv_not(dv_lt(v->error,dv_mul(dv_splat(orbit_tolerance),anorm))),
+        dv_gt(magnitude,dv_splat(4-event_band))),dv_lt(magnitude,dn2));
     v->dr=dr;v->di=di;v->Zr=Zr;v->Zi=Zi;v->dn2=dn2;
     return dv_bits(events);
 }
@@ -1436,6 +1531,68 @@ static void perturb_batch(const uint16_t *queue,unsigned count){
         if(!active){perturb_queue_scalar(queue+next,count-next);return;}
         unsigned finished=0;
         do{
+            /* Fast run (P7): the number of steps in which no active lane has an
+             * integer event, i.e. no BLA block due at the top of a step and
+             * neither the reference end nor the limit after it. Those steps
+             * need only the vector arithmetic, with the lane state in locals
+             * and the orbit gather advanced by pointer; the counters are added
+             * afterwards. A float event ends the run after the step that raised
+             * it, which is then handled exactly like a single step below. The
+             * steps/slow sampling counts are those of single steps. */
+            unsigned run=UINT32_MAX,rejected=0;
+            for(unsigned lane=0;lane<4;++lane){
+                if(!(active&(1u<<lane)))continue;
+                const PerturbState *p=&state[lane];
+                unsigned free=p->m+1<reference_count?reference_count-p->m-1:0,left=limit-p->n-1;
+                if(free<run)run=free;
+                if(left<run)run=left;
+                if(bla && p->within){
+                    unsigned due=p->m<first?first:p->m+(16-(p->m-first)%16)%16;
+                    if(due==p->m){
+                        /* A check due now that provably chooses nothing (see
+                         * bla_radius0; reach as in perturb_choose) is skipped. */
+                        unsigned index=(p->m-first)/16;
+                        const PerturbLanes *v=&lanes[lane>>1];
+                        double reach=__builtin_sqrt(dv_get(v->dn2,lane&1))*(1+0x1p-50)+dv_get(v->error,lane&1);
+                        if(index>=bla_count0 || reach>=bla_radius0[index]){rejected|=1u<<lane;due+=16;}
+                    }
+                    if(due-p->m<run)run=due-p->m;
+                }
+            }
+            if(run){
+                PerturbLanes a=lanes[0],b=lanes[1];
+                const double *z0=z+2*(state[0].m+1),*z1=z+2*(state[1].m+1),*z2=z+2*(state[2].m+1),*z3=z+2*(state[3].m+1);
+                /* Idle lanes keep gathering orbit[1], as in a single step. */
+                const unsigned s0=active&1?2:0,s1=active&2?2:0,s2=active&4?2:0,s3=active&8?2:0;
+                unsigned done=0,events;
+                do{
+                    events=(perturb_lanes_step(&a,z0,z1)|perturb_lanes_step(&b,z2,z3)<<2)&active;
+                    z0+=s0;z1+=s1;z2+=s2;z3+=s3;++done;
+                }while(!events && done<run);
+                lanes[0]=a;lanes[1]=b;
+                for(unsigned lane=0;lane<4;++lane){
+                    if(!(active&(1u<<lane)))continue;
+                    PerturbState *p=&state[lane];p->computed+=done;p->n+=done;p->m+=done;
+                }
+                const unsigned lanes_active=(unsigned)__builtin_popcount(active);
+                /* Skipped checks count as slow at their (first) step, as before. */
+                steps+=(uint64_t)done*lanes_active;
+                slow+=done==1?(unsigned)__builtin_popcount(events|rejected):(unsigned)__builtin_popcount(events)+(unsigned)__builtin_popcount(rejected);
+                for(unsigned lane=0;events>>lane;++lane){
+                    unsigned bit=1u<<lane;
+                    if(!(events&bit))continue;
+                    PerturbState *p=&state[lane];perturb_lane_load(&lanes[lane>>1],lane&1,p);
+                    uint32_t pixel=0;int result=perturb_finish(p,&pixel);
+                    if(!result && p->n>=limit){result=1;pixel=UINT32_C(0xff000000);}
+                    if(result){
+                        deep_perturb_iterations+=p->computed;
+                        if(result==2)pending[pending_count++]=(uint16_t)p->index;
+                        else output[p->index]=pixel;
+                        finished|=bit;
+                    }else perturb_lane_store(&lanes[lane>>1],lane&1,p);
+                }
+                continue;
+            }
             /* Integer events at the top of an iteration: a BLA block is due. */
             unsigned bla_lanes=0;
             if(bla)for(unsigned lane=0;lane<4;++lane)
@@ -1521,13 +1678,19 @@ static inline __attribute__((always_inline)) uint32_t perturb_pixel(Extended dc)
         Extended actual=add_ext(orbit[m],delta),anorm=norm_ext(actual);
         /* anorm carries 2^-50; the extra factor reaches the 2^-46 bound norm. */
         znorm=(Extended){anorm.r*(1+0x1p-46),0,anorm.e,0};
-        if(!less_ext(error,shift_ext(anorm,-30)) && error.r)return perturb_result(uncertain_pixel(dc),computed);
+        if(!less_ext(error,scale_ext(anorm,orbit_tolerance)) && error.r)return perturb_result(uncertain_pixel(dc),computed);
         double magnitude=escape_magnitude(actual);
-        if(absd(magnitude-4)<1e-7){
-            int escaped=perturb_margin(m,delta,anorm,error);
+        int escaped=magnitude>4;
+        double spread=escape_spread(normal_double(error),normal_double(anorm),magnitude);
+        if(!(absd(magnitude-4)>spread)){
+            escaped=perturb_margin(m,delta,anorm,error);
             if(escaped<0)return perturb_result(uncertain_pixel(dc),computed);
-            if(escaped)return perturb_result(colour(n,magnitude),computed);
-        }else if(magnitude>4)return perturb_result(colour(n,magnitude),computed);
+        }
+        if(escaped){
+            uint32_t pixel=0;
+            if(!certified_colour(n,magnitude,spread,&pixel))pixel=uncertain_pixel(dc);
+            return perturb_result(pixel,computed);
+        }
         if(m>=deep_header->count){
             error=add_ext(error,shift_ext(add_ext(anorm,norm_ext(delta)),-48));
             delta=actual;dnorm=anorm;m=0;
@@ -1705,12 +1868,14 @@ static int dd_perturb_pixel(Extended dc,uint32_t *pixel){
         double xr=Z[0]+scale_two(tr.hi,E),xi=Z[2]+scale_two(ti.hi,E);
         double magnitude=xr*xr+xi*xi,anorm=__builtin_sqrt(magnitude);
         znorm=anorm*(1+0x1p-46);
-        if(!scaled_less(error,E,0x1p-30*anorm)){deep_dd_perturb_iterations+=n;return 2;}
-        if(absd(magnitude-4)<1e-7){
-            int escaped=perturb_margin(m,ext(tr.hi,ti.hi,E),ext(anorm*(1+0x1p-50),0,0),ext(error,0,E));
+        if(!scaled_less(error,E,orbit_tolerance*anorm)){deep_dd_perturb_iterations+=n;return 2;}
+        int escaped=magnitude>4;
+        double spread=escape_spread(scale_two(error,E),anorm,magnitude);
+        if(!(absd(magnitude-4)>spread)){
+            escaped=perturb_margin(m,ext(tr.hi,ti.hi,E),ext(anorm*(1+0x1p-50),0,0),ext(error,0,E));
             if(escaped<0){deep_dd_perturb_iterations+=n;return 2;}
-            if(escaped){*pixel=colour(n,magnitude);deep_dd_perturb_iterations+=n;return 1;}
-        }else if(magnitude>4){*pixel=colour(n,magnitude);deep_dd_perturb_iterations+=n;return 1;}
+        }
+        if(escaped){deep_dd_perturb_iterations+=n;return certified_colour(n,magnitude,spread,pixel)?1:2;}
         double tnorm=__builtin_sqrt(tr.hi*tr.hi+ti.hi*ti.hi);
         if(m>=count || scaled_less(anorm,-E,tnorm)){
             double scaled_z=scale_two(anorm,-E);
@@ -1773,11 +1938,25 @@ static int exact_axis_row(unsigned row){
     pixel_offset_big(scratch[5],offset);
     return !compare_big(scratch[5],frame_imag);
 }
+/* Scheduler telemetry (S1): with the pause enabled, a tile call returns 0
+ * right after it has built a local reference, and deep_reference_paused()
+ * reports it. deep_render_tile_resume then continues with that reference, so
+ * the caller can time reference setup and pixel work separately. Results and
+ * all work are unchanged; only the call is split. */
+static int reference_pause,reference_paused,tile_reference_prepared;
+static unsigned tile_reference_fraction;
+void deep_set_reference_pause(unsigned enabled){reference_pause=enabled!=0;}
+unsigned deep_reference_paused(void){return (unsigned)reference_paused;}
+static inline int pause_after_reference(void){
+    if(!reference_pause)return 0;
+    tile_reference_prepared=1;tile_reference_fraction=fraction;reference_paused=1;return 1;
+}
 static unsigned render_deep_tile(unsigned tx,unsigned ty,unsigned width,unsigned height,int resume){
+    reference_paused=0;
     if(!frame_width || !width || !height || width>256 || height>64 || width>frame_width || height>frame_height ||
        tx>frame_width-width || ty>frame_height-height)return 0;
     if(resume){if(!tile_active || tx!=tile_x || ty!=tile_y || width!=tile_w || height!=tile_h)return 0;}
-    else {tile_x=tx;tile_y=ty;tile_w=width;tile_h=height;tile_completed=0;tile_active=1;pending_count=pending_position=tile_phase=queue_count=0;}
+    else {tile_x=tx;tile_y=ty;tile_w=width;tile_h=height;tile_completed=0;tile_active=1;pending_count=pending_position=tile_phase=queue_count=0;tile_reference_prepared=0;}
     deep_reset_stats();precision_needed=0;
     if(tile_phase)return finish_pending();
     /* Deferral needs one fixed dc per pixel: adaptive references may move the
@@ -1792,8 +1971,12 @@ static unsigned render_deep_tile(unsigned tx,unsigned ty,unsigned width,unsigned
      * reference builds remain ineligible until their retry succeeds. */
     if((deep_options&DEEP_REUSE_REFERENCE) && reference_local && reference_ready && reference_options!=deep_options)
         reference_ready=0;
-    int cached=(deep_options&DEEP_REUSE_REFERENCE) && reference_local && reference_ready && reference_options==deep_options;
-    int prepared=cached && local_reference_contains(tx,ty,width,height);
+    /* A paused tile resumes with the reference just built for exactly its
+     * footprint. After precision growth the original rules below apply. */
+    const int resumed=resume && tile_reference_prepared && tile_reference_fraction==fraction &&
+        reference_local && reference_ready && reference_options==deep_options;
+    int cached=resumed || ((deep_options&DEEP_REUSE_REFERENCE) && reference_local && reference_ready && reference_options==deep_options);
+    int prepared=resumed || (cached && local_reference_contains(tx,ty,width,height));
     unsigned rebases=0;
     if(!cached){series_start=0;reference_bounded=0;}
     if(prepared && reference_bounded){
@@ -1807,6 +1990,7 @@ static unsigned render_deep_tile(unsigned tx,unsigned ty,unsigned width,unsigned
     if(local && !prepared && !(deep_options&DEEP_LAZY_REFERENCE)){
         if(!prepare_local_reference(tx,ty,width,height))return 0;
         prepared=1;
+        if(pause_after_reference())return 0;
         if(reference_bounded){
             for(unsigned index=tile_completed;index<width*height;++index)output[index]=UINT32_C(0xff000000);
             deep_certified_pixels+=width*height-tile_completed;tile_completed=width*height;
@@ -1827,6 +2011,7 @@ static unsigned render_deep_tile(unsigned tx,unsigned ty,unsigned width,unsigned
         else {
             if(local && !prepared){
                 if(!prepare_local_reference(tx,ty,width,height))return 0;prepared=1;
+                if(pause_after_reference())return 0;
                 if(reference_bounded){
                     for(unsigned remaining=index;remaining<width*height;++remaining)output[remaining]=UINT32_C(0xff000000);
                     deep_certified_pixels+=width*height-index;tile_completed=width*height;

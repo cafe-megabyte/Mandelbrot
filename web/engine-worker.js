@@ -61,6 +61,9 @@ self.onmessage = ({data}) => {
       if (engine.abi_version() !== 1 || engine.tile_width() !== 256 || engine.tile_height() !== 64)
         throw new Error('Unsupported WASM ABI');
       if (data.engineOptions !== undefined) engine.deep_set_options(data.engineOptions);
+      // Split calls after a local reference is built so setup can be timed
+      // separately (scheduler telemetry only; results are unchanged).
+      engine.deep_set_reference_pause?.(1);
       self.postMessage({type: 'ready'});
       return;
     }
@@ -90,16 +93,19 @@ self.onmessage = ({data}) => {
     const configuredAt = performance.now();
     const stats = Object.fromEntries(Object.keys(statExports).map(name => [name, 0]));
     stats.retries = stats.preservedPixels = stats.discardedPixels = 0;
-    let bytes, retryMilliseconds = 0;
+    let bytes, retryMilliseconds = 0, setupMilliseconds = 0, resume = false;
     for (;;) {
       const attemptStarted = performance.now();
-      bytes = view?.deep ? (stats.retries ? engine.deep_render_tile_resume : engine.deep_render_tile)
+      bytes = view?.deep ? (resume ? engine.deep_render_tile_resume : engine.deep_render_tile)
         (data.x, data.y, data.width, data.height) : engine.render_tile(data.x, data.y, data.width, data.height);
       const attemptMilliseconds = performance.now() - attemptStarted;
       if (stats.retries) retryMilliseconds += attemptMilliseconds;
       if (view?.deep) for (const [name, exported] of Object.entries(statExports))
         stats[name] += engine[exported]?.() ?? 0;
-      if (bytes || !view?.deep || !engine.deep_needs_precision()) break;
+      if (bytes || !view?.deep) break;
+      resume = true;
+      if (engine.deep_reference_paused?.()) { setupMilliseconds += attemptMilliseconds; continue; }
+      if (!engine.deep_needs_precision()) break;
       stats.preservedPixels = engine.deep_tile_completed_pixels();
       ++stats.retries;
       const growthStarted = performance.now();
@@ -116,7 +122,7 @@ self.onmessage = ({data}) => {
       stats, precisionBits: view?.deep ? precisionBits : 0, memoryBytes: engine.memory.buffer.byteLength,
       referenceBytes: view?.deep ? engine.deep_data_size() : 0, retainedReferenceBytes: 0,
       timing: {configureMilliseconds: configuredAt - started, computeMilliseconds: computedAt - configuredAt,
-        copyMilliseconds: copiedAt - computedAt, retryMilliseconds}}, [buffer]);
+        copyMilliseconds: copiedAt - computedAt, retryMilliseconds, setupMilliseconds}}, [buffer]);
   } catch (error) {
     self.postMessage({type: 'error', generation: data.generation, message: String(error.message)});
   }

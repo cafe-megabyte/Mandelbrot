@@ -174,7 +174,7 @@ if(!isMainThread){
           const sent=performance.now();
           const row=await call(worker,{...job,type:'render',generation:1,precisionHint:precisionBits,buffer},'tile',[buffer]);
           precisionBits=Math.max(precisionBits,row.precisionBits);
-          queue.observe(row.timing.computeMilliseconds,job.width*job.height);
+          queue.observe(row.timing.computeMilliseconds,job.width*job.height,row.timing.setupMilliseconds);
           const pixels=new Uint8Array(row.buffer,0,job.width*job.height*4);
           for(let y=0;y<job.height;y++){
             const strip=pixels.subarray(y*job.width*4,(y+1)*job.width*4);

@@ -165,10 +165,15 @@ static inline __attribute__((always_inline)) int known_interior(double cr, doubl
     return certified_interior(cr,ci);
 }
 
+/* 96 times the smooth iteration count; its floor is the palette index. The
+ * deep-zoom colour certificate repeats exactly this computation. */
+static inline double colour_phase(unsigned n, double magnitude) {
+    double smooth = n + 1.0 - colour_log2(0.5 * colour_log2(magnitude));
+    return smooth * 96.0;
+}
 static inline uint32_t colour(unsigned n, double magnitude) {
     if (n == limit) return UINT32_C(0xff000000);
-    double smooth = n + 1.0 - colour_log2(0.5 * colour_log2(magnitude));
-    unsigned index = (unsigned)(int64_t)__builtin_floor(smooth * 96.0) & 4095u;
+    unsigned index = (unsigned)(int64_t)__builtin_floor(colour_phase(n, magnitude)) & 4095u;
     return palette[index];
 }
 

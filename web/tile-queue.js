@@ -2,8 +2,16 @@ import {renderBands} from './view.js';
 
 // Keep jobs bounded, and split expensive work only at exact pixel boundaries.
 // A mirrored band's top half maps to the bottom half of its reflected band.
-export function createTileQueue(width, height, view, {adaptive = true, targetMilliseconds = 12, compact = false, minPixels = 1} = {}) {
+// Splitting a local-reference job repeats its reference setup. Workers report
+// setup time separately; the queue then predicts a job as setup + pixels*cost
+// and splits only while the job's pixel work is at least setupRatio times one
+// setup, i.e. while the duplicated setup costs at most 1/setupRatio of it.
+// Without setup reports (global references, cold-start hints) the old rule
+// remains: split while the predicted time exceeds the target.
+export function createTileQueue(width, height, view, {adaptive = true, targetMilliseconds = 12, compact = false, minPixels = 1,
+  setupRatio = 4} = {}) {
   if (!Number.isFinite(minPixels)) throw new RangeError('minPixels must be finite');
+  if (!(setupRatio >= 0)) throw new RangeError('setupRatio must be nonnegative');
   minPixels = Math.max(1, Math.ceil(minPixels));
   // Start at the established size so cheap deep regions retain the same
   // message/reference count. Subdivide only after observing expensive work.
@@ -11,21 +19,25 @@ export function createTileQueue(width, height, view, {adaptive = true, targetMil
   const jobs = [];
   for (const band of plan.bands) for (let x = 0; x < width; x += 256)
     jobs.push({x, ...band, width: Math.min(256, width - x)});
-  let cursor = 0, total = jobs.length, costPerPixel = 0;
+  let cursor = 0, total = jobs.length, costPerPixel = 0, setupCost = 0;
   const split = [];
   return {
     computedRows: plan.computedRows, mirroredRows: plan.mirroredRows,
     get total() { return total; },
     get exhausted() { return cursor === jobs.length && !split.length; },
-    observe(milliseconds, pixels) {
+    observe(milliseconds, pixels, setupMilliseconds = 0) {
       if (!adaptive || !view.deep || !(milliseconds > 0) || !pixels) return;
-      const sample = milliseconds / pixels;
+      const setup = setupMilliseconds > 0 ? Math.min(setupMilliseconds, milliseconds) : 0;
+      // Pixel cost rises at once and decays slowly; setup is a running mean.
+      const sample = (milliseconds - setup) / pixels;
       costPerPixel = costPerPixel ? Math.max(sample, costPerPixel * 0.85) : sample;
+      if (setup) setupCost = setupCost ? setupCost * 0.75 + setup * 0.25 : setup;
     },
     take() {
       let job = split.pop() || jobs[cursor++];
       if (!job) { cursor = jobs.length; return null; }
-      while (adaptive && view.deep && costPerPixel * job.width * job.height > targetMilliseconds) {
+      while (adaptive && view.deep && costPerPixel * job.width * job.height + setupCost > targetMilliseconds &&
+          costPerPixel * job.width * job.height >= setupRatio * setupCost) {
         // A compact footprint tightens the local-reference radius without
         // increasing its pixel budget. Keep both horizontal children >=32;
         // original narrow frame-edge tiles remain valid.

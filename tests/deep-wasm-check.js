@@ -58,10 +58,12 @@ for(const fixture of [
 }
 // Use actual createView mantissas and an ROI away from the frame origin. The
 // integer -2 centre exposes real-axis cancellation after an adaptive reference;
-// c=i exercises the same conversion below the binary64 exponent range.
+// the second frame exercises the same conversion below the binary64 exponent
+// range, with an imaginary centre of a few pixels (3e-482). It used c=i until
+// the T1 tolerance left no uncertain pixel there to request a reference.
 for(const fixture of [
   {name:'real-axis adaptive ROI',real:'-2',imag:'0',zoom:400,width:257,height:129,tx:112,ty:56,limit:2048},
-  {name:'extended adaptive frame',real:'0',imag:'1',zoom:1600,width:33,height:17,tx:0,ty:0,limit:4096}
+  {name:'extended adaptive frame',real:'-2',imag:'0.'+'0'.repeat(481)+'3',zoom:1600,width:33,height:17,tx:0,ty:0,limit:4096}
 ]){
   const selection=createView();selection.set(fixture);
   const view=selection.snapshot(fixture.width,fixture.height);view.iterations=fixture.limit;
@@ -70,7 +72,7 @@ for(const fixture of [
   const expected=samples.map(([x,y])=>independent(view.real,view.imag,view.bits,view.exponent,
     fixture.tx+x+0.5-fixture.width/2,fixture.height/2-fixture.ty-y-0.5,view.iterations,view.mantissa));
   const black=rgba=>rgba[0]===0 && rgba[1]===0 && rgba[2]===0;
-  if(fixture.real==='-2')require(!black(expected[0]) && black(expected[2]) && black(expected[3]),
+  if(fixture.imag==='0')require(!black(expected[0]) && black(expected[2]) && black(expected[3]),
     'Independent real-axis fixture did not straddle the boundary');
   for(const [variant,engine]of engines.entries())for(const options of [27,511]){
     engine.deep_set_options(options);

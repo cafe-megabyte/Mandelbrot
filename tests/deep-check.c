@@ -692,7 +692,64 @@ static void check_real_axis(void){
     require(deep_render_tile(0,539,256,1)==256*4 && deep_local_references==1,"Row beside the axis skipped its reference");
     deep_set_options(saved);
 }
+/* T1: the colour certificate returns exactly colour()'s palette entry, rejects
+ * phases within its reserve of an integer, and every accepted index is the
+ * index of the exact smooth phase for all magnitudes within the spread. The
+ * tolerance and event band satisfy the relation stated at escape_spread. */
+static double exact_phase(unsigned n,double m){return 96*(n+1-log2(0.5*log2(m)));}
+static void check_colour_certificate(void){
+    require(orbit_tolerance<=0x1p-14 && event_band>=escape_spread(orbit_tolerance*2.001,2.001,4.001) && event_band<=0.15,
+        "Orbit tolerance and event band are inconsistent");
+    unsigned saved_limit=limit,accepted=0,rejected=0;limit=1u<<30;
+    for(unsigned n=1;n<=100001;n+=25000)for(unsigned j=0;j<100000;++j){
+        double m=3.999+j*1e-7,phase=colour_phase(n,m),fractional=phase-floor(phase),reserve=colour_reserve(n);
+        uint32_t pixel=0;
+        /* Without orbit spread the formula reserve alone cannot reject. */
+        require(certified_colour(n,m,0,&pixel) && pixel==colour(n,m),"Formula-limited colour was not accepted");
+        int certain=certified_colour(n,m,0x1p-17/colour_slope*2,&pixel);
+        double wide=colour_slope*(0x1p-17/colour_slope*2)*(1+0x1p-40)+reserve;
+        require(certain==(fractional>wide && fractional<1-wide),"Colour certificate reserve test changed");
+        if(fractional<=reserve || fractional>=1-reserve){++rejected;continue;}
+        ++accepted;
+        require(pixel==colour(n,m) && floor(exact_phase(n,m))==floor(phase),"Certified colour differs from the exact index");
+        double distance=fractional<0.5?fractional-reserve:1-reserve-fractional,spread=distance/colour_slope*0.999;
+        if(spread<0x1p-7){
+            require(certified_colour(n,m,spread,&pixel),"Colour certificate rejected an admissible spread");
+            require(floor(exact_phase(n,m-spread))==floor(phase) && floor(exact_phase(n,m+spread))==floor(phase),
+                "Colour certificate accepted a spread across an index boundary");
+        }
+        if(distance*1.001>0x1p-17)require(!certified_colour(n,m,distance/colour_slope*1.001,&pixel),"Colour certificate ignored its spread");
+    }
+    uint32_t pixel=0;
+    require(!certified_colour(7,4.5,0x1p-7,&pixel),"Colour certificate accepted a large spread");
+    require(certified_colour(limit,4.5,1,&pixel) && pixel==UINT32_C(0xff000000),"Limit escape is no longer black");
+    require(accepted>450000 && rejected>0,"Colour certificate fixture lost its coverage");
+    limit=saved_limit;
+}
+/* S1: pausing after the local reference and resuming yields the same tile and
+ * builds the reference once; certified black tiles and precision growth too. */
+static void check_reference_pause(void){
+    unsigned saved=deep_options;deep_set_options(deep_default_options());
+    static uint32_t expected[32*8];
+    const unsigned cases[][4]={{1920-16,1080-4,32,8},{960,540,8,4}};
+    for(unsigned c=0;c<2;++c)for(unsigned paused=0;paused<2;++paused){
+        unsigned tx=cases[c][0],ty=cases[c][1],w=cases[c][2],h=cases[c][3];
+        if(c)prepare_cusp_certificate(9216);else prepare_cusp_precise_series();
+        deep_set_reference_pause(paused);
+        unsigned bytes=deep_render_tile(tx,ty,w,h),pauses=0,attempts=0;double references=deep_local_references;
+        while(!bytes && attempts++<64){
+            if(deep_reference_paused())++pauses;
+            else{require(deep_needs_precision(),"Paused tile failed");require(deep_grow_precision(fraction*32+64),"Pause growth failed");}
+            bytes=deep_render_tile_resume(tx,ty,w,h);references+=deep_local_references;
+        }
+        require(bytes==w*h*4 && references==1,"Paused tile did not settle with one reference");
+        if(!paused){memcpy(expected,output,bytes);require(!pauses,"Reference pause without request");}
+        else require(pauses==1 && !memcmp(expected,output,bytes),"Reference pause changed the tile");
+    }
+    deep_set_reference_pause(0);deep_set_options(saved);
+}
 int main(void){
+    check_colour_certificate();check_reference_pause();
     check_real_axis();
     check_dd_perturbation();
     check_double_perturbation();

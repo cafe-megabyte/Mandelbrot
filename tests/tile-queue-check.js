@@ -57,5 +57,27 @@ for(const offset of [-200,-33,0,17,200])for(const compact of [false,true])for(co
     coverage(1,1,view,compact,minPixels);
   }
 }
-report('Adaptive tiles preserve exact coverage and conjugate rows in standard/compact modes; default subdivision, optional pixel floors and frame-edge exceptions passed.');
+{
+  // S1: with reported setup, a job splits only while its pixel work is at
+  // least setupRatio (default 4) times one reference setup.
+  const v=createView();v.set({real:'0',imag:'1',zoom:400});const view=v.snapshot(256,64);
+  let q=createTileQueue(256,64,view);q.observe(140,256*64,40);let job=q.take();
+  require(job.width===256 && job.height===64,'Expensive reference setup did not stop subdivision');
+  q=createTileQueue(256,64,view);q.observe(105,256*64,5);job=q.take();
+  require(job.width===256 && job.height===8,'Setup-aware subdivision stopped at the wrong size');
+  q=createTileQueue(256,64,view,{setupRatio:1});q.observe(105,256*64,5);job=q.take();
+  require(job.width===256 && job.height===4,'Setup ratio option was ignored');
+  q=createTileQueue(256,64,view);q.observe(100,256*64,0);job=q.take();
+  require(job.width===256 && job.height===4,'Jobs without setup changed the original subdivision');
+  for(const setupRatio of [NaN,-1]) {
+    let rejected=false;try{createTileQueue(256,64,view,{setupRatio});}catch(error){rejected=error instanceof RangeError;}
+    require(rejected,'Invalid setup ratio was accepted');
+  }
+  for(const compact of [false,true]){
+    const c=createTileQueue(257,129,view,{compact});
+    for(let j;(j=c.take());)c.observe(100,j.width*j.height,j.width*j.height>2048?1:30);
+    require(c.exhausted,'Setup-aware queue did not drain');
+  }
+}
+report('Adaptive tiles preserve exact coverage and conjugate rows in standard/compact modes; default subdivision, optional pixel floors, setup-aware subdivision and frame-edge exceptions passed.');
 var testDone=true;

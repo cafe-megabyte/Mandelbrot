@@ -1,6 +1,6 @@
 # Development notes
 
-Updated 10 November 2026. Keep this file brief; generated reports belong in
+Updated 15 November 2026. Keep this file brief; generated reports belong in
 `build/internal/`, not in `docs/`.
 
 ## Current state
@@ -32,8 +32,9 @@ Updated 10 November 2026. Keep this file brief; generated reports belong in
   scale and observes its starting element even after preview replacement;
   completion outside the image or on window blur releases the final render.
   Regression checks: `navigation-check.js` and browser `zoom.html`.
-- Numerical core: November 2026 optimization round, see
-  `docs/optimization-findings.md` (status per item). An earlier exact-centre
+- Numerical core: November 2026 optimization rounds, see
+  `docs/optimization-findings.md` and `docs/optimization-findings-2.md`
+  (status per item). An earlier exact-centre
   experiment stays reverted: it exposed broader coordinate/colour issues.
 - Navigation end snaps the centre by at most 1/4 pixel onto the real axis'
   half-pixel grid when the axis is visible (`alignAxis`), so conjugate rows can
@@ -61,6 +62,40 @@ Updated 10 November 2026. Keep this file brief; generated reports belong in
 - Exact cusp32 centre: bounded through 34365 iterations, first escape at 34366.
   A small derivative is not an interior proof.
 - No unverified fast-math, relaxed SIMD, FMA or loosened BLA tolerances.
+- Orbit tolerances may be loosened only together with the colour certificate
+  (T1): every escape decision stays proved, and an escaped pixel's palette index
+  must provably equal the index of its exact magnitude; otherwise the pixel goes
+  to the next stage. The fixed-point stage (2^-48) still accepts uncertified.
+  Pixels whose exact phase lies on an index boundary (e.g. escape with
+  |z|^2 just above 4, phase 96n) can never be certified and always end there.
+
+## November 2026 round 2 (15 Nov)
+
+- T1: DD, double/Extended and DD perturbation stop at 2^-16|z| (was 2^-30,
+  DD 2^-32); `certified_colour` checks the index. Escape decisions use a
+  per-pixel spread instead of the fixed 1e-7 band (`escape_spread`); a fixed
+  1e-3 band cost boundary-80/100 10-13% (perturb_margin in Extended
+  arithmetic). Valid for tolerances up to 2^-14. Measured 2^-16/18/20/24: all
+  byte-identical on the sample, 2^-16 fastest; the certificate rejects
+  0.003-0.03% of escapes. Its per-escape cost is visible only where pixels are
+  very cheap: preperiodic-40 +3% (0.296 -> 0.305 s).
+- S1: workers time local-reference setup separately (`deep_set_reference_pause`,
+  results unchanged); the tile queue splits only while a job's pixel work is
+  >= 4x one setup (`setupRatio`). Removes the cusp38 split cascade.
+- P7: `perturb_batch` runs event-free stretches with lane state in locals and a
+  precomputed run length; a due BLA check that provably chooses nothing
+  (`bla_radius0`) no longer leaves the vector loop. Bit-identical.
+- P6 (FMA via relaxed SIMD): measured +5% only in DD-heavy views after T1/P7;
+  not adopted (third WASM variant, no JSC check, no Safari benefit).
+- Accepted regression: preperiodic-40 +3% from the per-escape certificate.
+- 4K, 5 workers, median of 3 alternating runs: 192.8 s -> 86.9 s (2.22x);
+  cusp38 5.9x, branch29 2.9x, stern-explosion 2.8x, seahorse-24 2.3x,
+  elefant 1.9x, links-ring 1.8x, cusp32 1.6x, boundary-80 1.36x. Hashes equal
+  in 19 of 25 views; the other six already vary between baseline runs
+  (seahorse-18: 4618 pixels between two baseline runs). 300 random pixels per
+  view (seahorse-18, stern-explosion, drei-kern-samen) match the interval
+  oracle exactly in both; the one membership difference (seahorse-18
+  2136,1284) is black in the oracle and the new build, coloured in the old.
 
 ## November 2026 deep-zoom pipeline (10 Nov)
 
