@@ -43,6 +43,44 @@ Updated 15 November 2026. Keep this file brief; generated reports belong in
   500 ms delay; tabular figures and stable widths; centred bullet;
   English default (commas), German primary browser language (dots).
 
+## Iteration limit modes (15 Nov)
+
+Why sampling exists: the tip of the main cardioid (cusp at x=0.25) "disappeared"
+when zooming out. Reported case:
+
+- `#x=0.25000011&y=0&zoom=33.8` shows the cusp; `#x=0.25000011&y=0&zoom=33.7`
+  is completely black.
+- Reproduced with 2048 x 1536 physical pixels (1024 x 768 CSS pixels, DPR 2;
+  height decides the scale): standard 9472 at 33.8, 9216 at 33.7.
+- The centre escapes only at iteration 9470 (independent 60-digit decimal orbit;
+  near the cusp roughly pi/sqrt(x-0.25)); the whole view (~2e-10 wide) needs
+  about as many. 9472 is just enough, 9216 is not.
+- The standard steps by 256 per `ceil(level)`, so this step lies between 33.7
+  and 33.8 only for some rasters: 1765-1891 or 3529-3782 physical pixels wide
+  (width decides) or 1471-1575 or 2941-3151 high (height decides). Other rasters
+  switch at another zoom.
+- Not a regression: the standard formula is unchanged since October; the
+  November optimizations did not cause it.
+- With `iter=sampled` the same view on the same raster renders with 35584: the
+  latest probe escape is 28409, and the image then also shows boundary
+  structures above and below the real axis (render about 4 s with cached
+  probes, instead of 50 ms for the black standard frame).
+
+- Standard (`standardIterations` in `view.js`) depends on zoom and raster only.
+- Sampled (`iter=sampled`): `probePoints` takes 9 fixed pixel centres (1/6, 1/2,
+  5/6 of each axis), skipping exactly real members in [-2, 1/4] and the cardioid /
+  period-2 disk. Render workers run `deep_probe` (fixed point, certified error as
+  in `deep_reference`, no stored orbit, +64 bits up to 8 times) up to 4x standard
+  before any reference or tile. Limit = max(standard, roundup256(1.25 * latest
+  escape)). Depends only on URL and raster; results are cached per view/raster.
+  Cost: up to 9 orbits of 4x standard at the view's precision.
+- Manual (`iter=N`, 16..10,000,000): fixed while navigating; reset (`R`) returns
+  to standard. Deep views allocate about 93 bytes per iteration in every render
+  worker, so very high manual limits can exhaust memory.
+- Raising a limit never changes an escaped pixel: colour depends on n and |z|,
+  not on the limit. References: cusp32's centre escapes at 34366 > 9216, so its
+  sampled render will most likely differ from the standard reference.
+
 ## Numerical rules and known limitations
 
 - Escape: first iteration with `|z|² > 4`; equality is bounded. `c=2` escapes on iteration 2.

@@ -61,12 +61,22 @@ function createWorkerHarness(path) {
       'Worker reference memory accounting differs');
     return actual;
   }
+  // Sampled iteration limit: the production worker's probe message.
+  const probeBits = 224;
+  for (const [real, imag, limit, expected] of [['0.25000011', '0', 37888, 9470], ['0.25000011', '0', 9216, 0],
+      ['-0.75', '0.01', 4096, 315], ['-1', '0', 4096, 0]]) {
+    render.send({type: 'probe', generation: 9, index: 0, bits: probeBits, minimumBits: 160, limit,
+      real: decimalFixed(real, probeBits).toString(), imag: decimalFixed(imag, probeBits).toString()});
+    const probe = render.messages[render.messages.length - 1];
+    requireWorkerWasm(probe.type === 'probe' && probe.escape === expected,
+      `Probe of ${real}+${imag}i: ${JSON.stringify(probe)}, expected ${expected}`);
+  }
   const first = await prepare(1, 9, 5);
   requireWorkerWasm(!first.cacheHit && first.attempts >= 2, 'Initial real reference was not validated');
   verify(first, 9, 5, first.bits + 64);
   const cached = await prepare(2, 5, 3);
   requireWorkerWasm(cached.cacheHit, 'Real WASM reference cache did not reuse smaller bounds');
   verify(cached, 5, 3, cached.bits);
-  report('Production workers + WASM: validated references, precision growth, configuration, cache bounds and pixel equality passed.');
+  report('Production workers + WASM: escape probes, validated references, precision growth, configuration, cache bounds and pixel equality passed.');
   testDone = true;
 })().catch(error => { report(String(error.stack || error)); });

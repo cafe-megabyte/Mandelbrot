@@ -33,37 +33,94 @@ export function fixedDecimal(value, bits) {
   const digits = (value * 5n ** BigInt(bits)).toString().padStart(bits+1, '0');
   return sign + digits.slice(0, -bits) + '.' + digits.slice(-bits);
 }
+// Iteration limit modes. Sampling was added because the cusp at x=0.25000011,
+// y=0 turned black at zoom 33.7 (details: docs/NOTES.md).
+// Standard (no URL parameter) grows with the zoom only;
+// "sampled" raises it from the escape times of sampled points (web/app.js);
+// "manual" is a fixed number. The limit never changes an escaped pixel's colour.
+export const ITERATION_MODES = ['standard', 'sampled', 'manual'];
+export const MANUAL_ITERATIONS = {min: 16, max: 10000000};
+export function validManualIterations(value) {
+  return Number.isSafeInteger(value) && value >= MANUAL_ITERATIONS.min && value <= MANUAL_ITERATIONS.max;
+}
+// The iteration parameter of a link, or '' for the standard limit.
+export function iterationParameter(mode, manual) {
+  return mode === 'sampled' ? '&iter=sampled' : mode === 'manual' ? `&iter=${manual}` : '';
+}
 export function viewFragment(view) {
   const x = fixedDecimal(view.real, view.bits), y = fixedDecimal(view.imag, view.bits);
-  if (!view.zoom && x === '-0.75' && y === '0') return '';
-  return `#x=${x}&y=${y}&zoom=${view.zoom}`;
+  const iter = iterationParameter(view.iterationMode, view.manualIterations);
+  if (!view.zoom && x === '-0.75' && y === '0' && !iter) return '';
+  return `#x=${x}&y=${y}&zoom=${view.zoom}${iter}`;
 }
 export function viewFromFragment(fragment) {
   try {
     const fields = new Map();
     for (const entry of fragment.replace(/^#/, '').split('&')) {
       const [name, ...rest] = entry.split('=');
-      if (!['x','y','zoom'].includes(name)) continue;
+      if (!['x','y','zoom','iter'].includes(name)) continue;
       if (fields.has(name)) return null;
       fields.set(name, decodeURIComponent(rest.join('=')));
     }
-    const real = fields.get('x'), imag = fields.get('y'), level = fields.get('zoom');
+    const real = fields.get('x'), imag = fields.get('y'), level = fields.get('zoom'), iter = fields.get('iter');
     // Our links contain plain decimal coordinates, never rounded doubles or
     // huge decimal exponents that could allocate unbounded powers of ten.
     const decimal = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
     if (!decimal.test(real || '') || !decimal.test(imag || '') || !level?.trim()) return null;
     const zoom = Number(level);
     if (!Number.isFinite(zoom) || zoom < 0 || 512+256*Math.ceil(zoom) > 0x7fffffbf) return null;
+    let iterationMode = 'standard', manualIterations = null;
+    if (iter !== undefined) {
+      if (iter === 'standard' || iter === 'sampled') iterationMode = iter;
+      else if (/^\d{1,9}$/.test(iter) && validManualIterations(Number(iter))) {
+        iterationMode = 'manual'; manualIterations = Number(iter);
+      } else return null;
+    }
     // An exact binary decimal with k fractional digits needs at most k bits.
     // This also preserves guard bits retained after zooming back out.
     const places = text => (text.split('.')[1] || '').length;
     const bits = Math.ceil(Math.max(160,zoom+160,places(real),places(imag))/32)*32;
-    return {real, imag, zoom, bits};
+    return {real, imag, zoom, bits, iterationMode, manualIterations};
   } catch { return null; }
+}
+// The zoom-only budget for a physical raster; snapshot uses the same code.
+export function standardIterations(zoom, physicalWidth, physicalHeight) {
+  const base=Math.max(3/physicalWidth,2.5/physicalHeight), exponent=Math.floor(Math.log2(base)-zoom);
+  const physical=base*2**(-zoom-exponent);
+  const level=Math.max(0,-9-exponent-Math.log2(physical));
+  return Math.max(512,512+256*Math.ceil(level));
+}
+// Sampled mode: nine pixel centres (columns and rows at 1/6, 1/2 and 5/6 of
+// the raster) depend only on the view and raster, so a link stays
+// reproducible. Points that are known members are left out: exactly real
+// points in [-2, 1/4] and points in the main cardioid or period-2 disk.
+export function probePoints(view, width, height) {
+  const points = [], real = BigInt(view.real), imag = BigInt(view.imag);
+  for (const row of [1, 3, 5]) for (const column of [1, 3, 5]) {
+    const px = Math.floor(width*column/6), py = Math.floor(height*row/6);
+    const pr = real + fixedDouble((px+0.5-width/2)*view.mantissa, view.exponent, view.bits);
+    const pi = imag + fixedDouble((height/2-py-0.5)*view.mantissa, view.exponent, view.bits);
+    const x = fixedNumber(pr, view.bits), y = fixedNumber(pi, view.bits);
+    if (!pi && x >= -2 && x <= 0.25) continue;
+    const q = (x-0.25)**2+y*y;
+    if (q*(q+x-0.25) < 0.25*y*y || (x+1)**2+y*y < 0.0625) continue;
+    points.push({real: pr.toString(), imag: pi.toString(), bits: view.bits});
+  }
+  return points;
+}
+// Probes iterate up to four times the standard budget. The limit is 1.25
+// times the latest escape, in steps of 256, and never below the standard.
+export function probeLimit(standard) { return Math.min(0x7fffffbf, 4*standard); }
+export function sampledIterations(standard, escapes) {
+  const latest = Math.max(0, ...escapes);
+  return {escape: latest, iterations: Math.min(0x7fffffbf, Math.max(standard, Math.ceil(1.25*latest/256)*256))};
 }
 export function createView(saved) {
   let bits = 160, real = decimalFixed('-0.75',bits), imag = 0n, zoom = 0, revision = 0;
-  if(saved){bits=saved.bits;real=BigInt(saved.real);imag=BigInt(saved.imag);zoom=saved.zoom;revision=saved.revision;}
+  let iterationMode = 'standard', manualIterations = null;
+  if(saved){bits=saved.bits;real=BigInt(saved.real);imag=BigInt(saved.imag);zoom=saved.zoom;revision=saved.revision;
+    if(ITERATION_MODES.includes(saved.iterationMode))iterationMode=saved.iterationMode;
+    if(iterationMode==='manual'){manualIterations=saved.manualIterations;if(!validManualIterations(manualIterations))iterationMode='standard';}}
   function precision(minimum=160) {
     const next = Math.ceil(Math.max(minimum,160,zoom+160)/32)*32;
     if (next>bits) { real <<= BigInt(next-bits); imag <<= BigInt(next-bits); bits=next; }
@@ -76,13 +133,16 @@ export function createView(saved) {
     precision();
     const base=Math.max(3/physicalWidth,2.5/physicalHeight), exponent=Math.floor(Math.log2(base)-zoom);
     const physical=base*2**(-zoom-exponent);
-    const level=Math.max(0,-9-exponent-Math.log2(physical));
-    const iterations=Math.max(512,512+256*Math.ceil(level));
-    if (!Number.isSafeInteger(iterations) || iterations>0x7fffffbf) throw new Error('Iteration memory exhausted');
+    const standard=standardIterations(zoom,physicalWidth,physicalHeight);
+    if (!Number.isSafeInteger(standard) || standard>0x7fffffbf) throw new Error('Iteration memory exhausted');
     const deep=exponent+Math.log2(physical)<-26;
     const perturb=deep && exponent < -80;
+    // Sampled frames start with the standard limit; web/app.js raises it
+    // from the probes before any reference or tile is computed.
+    const iterations=iterationMode==='manual' ? manualIterations : standard;
     return {revision,zoom,bits,real:real.toString(),imag:imag.toString(),mantissa:physical,exponent,
-      iterations,deep,perturb,centreReal:fixedNumber(real,bits),centreImag:fixedNumber(imag,bits)};
+      iterations,standardIterations:standard,iterationMode,manualIterations,
+      deep,perturb,centreReal:fixedNumber(real,bits),centreImag:fixedNumber(imag,bits)};
   }
   function change(factor,from,to,width,height) {
     const before=scale(width,height);zoom=Math.max(0,zoom+Math.log2(factor));precision();
@@ -94,10 +154,13 @@ export function createView(saved) {
     if (!zoom) {real=decimalFixed('-0.75',bits);imag=0n;}
     ++revision;
   }
-  function set({real:r='-0.75',imag:i='0',zoom:z=0,bits:minimum=160}) {
+  function set({real:r='-0.75',imag:i='0',zoom:z=0,bits:minimum=160,iterationMode:mode='standard',manualIterations:manual=null}) {
     if(!Number.isFinite(z)||z<0)throw new Error('Invalid zoom');
     if(!Number.isSafeInteger(minimum)||minimum<0||minimum>0x7fffffbf)throw new Error('Invalid precision');
-    zoom=z;precision(minimum);real=decimalFixed(r,bits);imag=decimalFixed(i,bits);++revision;
+    if(!ITERATION_MODES.includes(mode))throw new Error('Invalid iteration mode');
+    if(mode==='manual' && !validManualIterations(manual))throw new Error('Invalid iteration limit');
+    zoom=z;precision(minimum);real=decimalFixed(r,bits);imag=decimalFixed(i,bits);
+    iterationMode=mode;manualIterations=mode==='manual'?manual:null;++revision;
   }
   function reset(){set({});}
   // At the end of a navigation, move the centre by at most a quarter pixel

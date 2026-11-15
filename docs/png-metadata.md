@@ -21,7 +21,8 @@ All text, XMP and EXIF copies are generated from this one record.
 | `imaginary_axis` | `up` |
 | `pixel_mapping` | `mandelbrot-view-v1` |
 | `precision_bits` | Number of binary fractional bits in the centre coordinates |
-| `iterations` | Rendering snapshot's iteration limit |
+| `iterations` | Iteration limit actually used for this image, in every mode |
+| `iteration_mode` | `standard`, `sampled` or `manual`; the URL's `iter` parameter. Pasting uses `iterations` only for `manual`; a record without this field is `standard` |
 | `pixel_step_mantissa` | Decimal **string** of the actual `view.mantissa` Number |
 | `pixel_step_exponent` | Actual integer `view.exponent` |
 | `color_space` | `sRGB` |
@@ -56,11 +57,28 @@ fixed-point view in either case. Metadata does not alter the render kernel.
 Three ASCII `tEXt` fields expose `Mandelbrot.CenterX`, `Mandelbrot.CenterY` and
 `Mandelbrot.ZoomExponent` directly.
 
+The complete JSON also sits in the standard description fields that image
+viewers show. Fields that must be ASCII escape non-ASCII UTF-16 code units as
+`\uXXXX`, which leaves the parsed JSON unchanged:
+
+| Field | Shown by Apple Preview (ImageIO, checked on macOS 27) |
+| --- | --- |
+| PNG `tEXt` `Description` (registered PNG keyword) | PNG › Description |
+| XMP `dc:description` (`rdf:Alt`, `x-default`) | IPTC › Caption/Abstract |
+| TIFF IFD0 `0x010E` ImageDescription | TIFF › ImageDescription, PNG › Description, IPTC › Caption/Abstract |
+| EXIF `0x9286` UserComment (below) | Exif › User Comment (Preview truncates it) |
+
+ImageIO lists ImageDescription under TIFF only when IFD0 also contains a tag
+without a PNG counterpart, such as DocumentName or Make (Software and Artist move
+to PNG; Copyright alone shows only Copyright). IFD0 therefore carries
+DocumentName `Mandelbrot`, so Preview also shows the TIFF section. Other tools
+display it as the document name.
+
 The uncompressed UTF-8 `iTXt` field `XML:com.adobe.xmp` contains an XMP packet
-using the namespace `https://github.com/cafe-megabyte/Mandelbrot/ns/1.0/`.
-Properties are text elements: `mb:SchemaVersion`, `mb:Fractal`, `mb:CenterX`,
+with `dc:description` and the namespace `https://github.com/cafe-megabyte/Mandelbrot/ns/1.0/`.
+Its properties are text elements: `mb:SchemaVersion`, `mb:Fractal`, `mb:CenterX`,
 `mb:CenterY`, `mb:ZoomExponent`, `mb:ZoomBase`, `mb:Width`, `mb:Height`,
-`mb:ImaginaryAxis`, `mb:PixelMapping`, `mb:PrecisionBits`, `mb:Iterations`,
+`mb:ImaginaryAxis`, `mb:PixelMapping`, `mb:PrecisionBits`, `mb:Iterations`, `mb:IterationMode`,
 `mb:PixelStepMantissa`, `mb:PixelStepExponent`, `mb:ColorSpace` and `mb:ICCProfile`.
 In particular, coordinates have no floating-point RDF datatype.
 
@@ -71,6 +89,8 @@ are sorted by tag ID and next-IFD pointers are zero.
 
 | Directory / tag | Type and content |
 | --- | --- |
+| IFD0 `0x010D` DocumentName | TIFF ASCII `Mandelbrot` |
+| IFD0 `0x010E` ImageDescription | TIFF ASCII, null-terminated full JSON (ASCII-escaped) |
 | IFD0 `0xFF58` | TIFF ASCII, null-terminated exact `center_x` |
 | IFD0 `0xFF59` | TIFF ASCII, null-terminated exact `center_y` |
 | IFD0 `0xFF5A` | TIFF ASCII, null-terminated `zoom_exponent` |
@@ -110,7 +130,8 @@ without ICC support. There is no additional `sRGB` chunk, following the
 [PNG specification's recommendation](https://www.w3.org/TR/png/#11iCCP)
 against combining it with `iCCP`.
 
-The chunk order is `IHDR`, `iCCP`, `gAMA`, `cHRM`, three `tEXt`, JSON `iTXt`,
+The chunk order is `IHDR`, `iCCP`, `gAMA`, `cHRM`, four `tEXt` (three coordinate
+fields, then `Description`), JSON `iTXt`,
 XMP `iTXt`, `eXIf`, consecutive `IDAT`, `IEND`. Image data still uses the same
 strip buffers and deflate/store compression paths.
 

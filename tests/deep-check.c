@@ -748,7 +748,27 @@ static void check_reference_pause(void){
     }
     deep_set_reference_pause(0);deep_set_options(saved);
 }
+/* Sampled iteration limits: escape iterations agree with an independent
+ * 60-digit decimal orbit (0.25000011: 9470), the bounded escape at c=2 is
+ * iteration 2, exact cycles and the limit itself return 0; two points off
+ * the real axis match the same decimal orbit (15 and 315). */
+static void check_probe(void){
+    const struct {const char *real;int rs;const char *imag;unsigned limit,expected;} cases[]={
+        {"0.25000011",1,"0",20000,9470},{"0.25000011",1,"0",9469,0},{"2",1,"0",64,2},
+        {"1",-1,"0",4096,0},{"0",1,"0",4096,0},{"0.3",1,"0.6",4096,15},{"0.75",-1,"0.01",4096,315}};
+    for(unsigned j=0;j<sizeof(cases)/sizeof(*cases);++j){
+        unsigned result=UINT32_MAX;
+        for(unsigned bits=224;result==UINT32_MAX && bits<=224+64*8;bits+=64){
+            require(deep_allocate(bits,16),"Probe allocation failed");
+            input_decimal(cr_big,cases[j].real);input_decimal(ci_big,cases[j].imag);
+            result=deep_probe(cases[j].rs,1,cases[j].limit);
+        }
+        require(result!=UINT32_MAX,"Probe needed unbounded precision");
+        require(result==cases[j].expected,"Probe escape iteration differs");
+    }
+}
 int main(void){
+    check_probe();
     check_colour_certificate();check_reference_pause();
     check_real_axis();
     check_dd_perturbation();

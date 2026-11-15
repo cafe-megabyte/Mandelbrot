@@ -1,6 +1,6 @@
-const {createView,decimalFixed,fixedDecimal,viewFragment,viewFromFragment}=new Function(
+const {createView,decimalFixed,fixedDecimal,viewFragment,viewFromFragment,probePoints,sampledIterations,standardIterations}=new Function(
   readText('web/view.js').replace(/^export /gm,'')+
-  '\nreturn {createView,decimalFixed,fixedDecimal,viewFragment,viewFromFragment};')();
+  '\nreturn {createView,decimalFixed,fixedDecimal,viewFragment,viewFromFragment,probePoints,sampledIterations,standardIterations};')();
 const assert=(ok,message)=>{if(!ok)throw new Error(message);};
 const snapshot=view=>view.snapshot(1000,800,2000,1600);
 function samePoint(a,b){
@@ -41,9 +41,48 @@ for(const fragment of ['', '#other=1', '#x=0&y=0', '#x=&y=0&zoom=7',
   '#x=0&y=0&zoom=', '#x=0&y=0&zoom=-1', '#x=0&y=0&zoom=Infinity',
   '#x=0&y=0&zoom=1e100', '#x=0&x=1&y=0&zoom=7', '#x=%ZZ&y=0&zoom=7'])
   assert(viewFromFragment(fragment)===null,`Accepted malformed URL: ${fragment}`);
+// Iteration limits: standard has no parameter; sampled and manual round-trip.
+for(const [fragment,mode,manual] of [['#x=0.25&y=0&zoom=3','standard',null],['#x=0.25&y=0&zoom=3&iter=standard','standard',null],
+  ['#x=0.25&y=0&zoom=3&iter=sampled','sampled',null],['#x=0.25&y=0&zoom=3&iter=50000','manual',50000],
+  ['#iter=16&x=0.25&y=0&zoom=3','manual',16],['#x=0.25&y=0&zoom=3&iter=10000000','manual',10000000]]){
+  const target=viewFromFragment(fragment);
+  assert(target?.iterationMode===mode && target.manualIterations===manual,`Iteration parameter: ${fragment}`);
+  view.set(target);const current=snapshot(view);
+  assert(current.iterationMode===mode && current.iterations===(manual ?? current.standardIterations),`Snapshot limit: ${fragment}`);
+  const again=viewFromFragment(viewFragment(current));
+  assert(again.iterationMode===mode && again.manualIterations===manual,`Iteration round trip: ${fragment}`);
+  ++checks;
+}
+view.set(viewFromFragment('#x=0.25&y=0&zoom=3&iter=777'));
+view.change(2,{x:500,y:400},{x:500,y:400},1000,800);
+assert(snapshot(view).iterations===777 && /&iter=777$/.test(viewFragment(snapshot(view))),'Navigation changed a manual limit');
+assert(createView(snapshot(view)).snapshot(1000,800,2000,1600).iterations===777,'Restored view lost its manual limit');
+view.reset();assert(snapshot(view).iterationMode==='standard' && viewFragment(snapshot(view))==='','Reset kept a manual limit');
+view.set({iterationMode:'sampled'});assert(viewFragment(snapshot(view))==='#x=-0.75&y=0&zoom=0&iter=sampled','Sampled default view link');
+for(const fragment of ['#x=0&y=0&zoom=1&iter=','#x=0&y=0&zoom=1&iter=15','#x=0&y=0&zoom=1&iter=10000001',
+  '#x=0&y=0&zoom=1&iter=auto','#x=0&y=0&zoom=1&iter=1.5','#x=0&y=0&zoom=1&iter=-20','#x=0&y=0&zoom=1&iter=1e5',
+  '#x=0&y=0&zoom=1&iter=manual','#x=0&y=0&zoom=1&iter=20&iter=30'])
+  assert(viewFromFragment(fragment)===null,`Accepted malformed iteration limit: ${fragment}`);
+// Standard budgets are unchanged; the user-reported view steps at 33.7/33.8.
+assert(standardIterations(33.7,1800,1600)===9216 && standardIterations(33.8,1800,1600)===9472,'Standard budget changed');
+view.set({real:'0.25000011',imag:'0',zoom:33.7});
+assert(snapshot(view).iterations===standardIterations(33.7,2000,1600),'Snapshot and standardIterations differ');
+{
+  const probe=snapshot(view),points=probePoints(probe,2000,1600);
+  assert(points.length===9 && JSON.stringify(points)===JSON.stringify(probePoints(probe,2000,1600)),'Probe points are not deterministic');
+  assert(points.every(point=>point.bits===probe.bits && BigInt(point.imag)!==0n),'Probe points left the raster grid');
+  const interior=createView();interior.set({real:'-0.1',imag:'0.1',zoom:20});
+  assert(!probePoints(snapshot(interior),2000,1600).length,'Cardioid interior was probed');
+  const axis=createView();axis.set({real:'-1.5',imag:'0',zoom:0});
+  // The middle row is exactly real: -1.5 and -0.5 are members, -2.5 escapes.
+  const axisPoints=probePoints(snapshot(axis),2001,1601);
+  assert(axisPoints.length===7 && axisPoints.filter(point=>BigInt(point.imag)===0n).length===1,'Exactly real member was probed');
+}
+for(const [standard,escapes,iterations] of [[9216,[9470,0,-1],12032],[9216,[0,-1],9216],[9216,[100],9216],[9216,[],9216],[512,[2048],2560]])
+  assert(sampledIterations(standard,escapes).iterations===iterations,`Sampled limit for ${escapes}`);
 const signed=viewFromFragment('#x=%2B0.5&y=-0.125&zoom=1.5');
 assert(signed?.real==='+0.5' && signed.imag==='-0.125' && signed.zoom===1.5,'Encoded coordinate failed');
 for(const bits of [0,1,32,160,1760])for(const value of [0n,1n,-1n,3n,-17n,(1n<<BigInt(bits))+1n])
   assert(decimalFixed(fixedDecimal(value,bits),bits)===value,'Decimal codec changed a fixed-point integer');
-report(`URL coordinates round-trip exactly (${checks} views, fractional zoom, deep pans through 2^4000, zoom-out guard bits); invalid links fall back safely.`);
+report(`URL coordinates and iteration limits round-trip exactly (${checks} views, fractional zoom, deep pans through 2^4000, zoom-out guard bits); invalid links fall back safely.`);
 var testDone=true;

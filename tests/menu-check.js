@@ -1,8 +1,8 @@
 // Coordinate entry: separators, pasted URLs/metadata and URL-parser limits.
-const {parseDecimal, extractView, viewInput, viewFromFragment} = new Function(
+const {parseDecimal, parseIterations, extractView, viewInput, viewFromFragment} = new Function(
   readText('web/view.js').replace(/^export /gm, '') + '\n' +
-  readText('web/menu.js').replace(/^export /gm, '') +
-  '\nreturn {parseDecimal, extractView, viewInput, viewFromFragment};')();
+  readText('web/menu.js').replace(/^import .*\n/gm, '').replace(/^export /gm, '') +
+  '\nreturn {parseDecimal, parseIterations, extractView, viewInput, viewFromFragment};')();
 const {overviewPoint} = new Function(
   readText('web/view.js').replace(/^export /gm, '') + '\n' +
   readText('web/overview.js').replace(/^import .*\n/gm, '').replace(/^export /gm, '').replace(/import\.meta/g, '({url: "file:///test/"})') +
@@ -38,6 +38,33 @@ for (const [input, expected] of [
   ['100% broken %E0 x=1', {x: '1'}]
 ]) same(extractView(input), expected, `extractView(${JSON.stringify(input.slice(0, 40))})`);
 
+// Iteration limits in links and metadata. "iterations" alone is the standard
+// limit of the image it came from and therefore not a manual setting.
+for (const [input, expected] of [
+  ['https://example.test/#x=0.25&y=0&zoom=33.7&iter=sampled', {x: '0.25', y: '0', zoom: '33.7', iterationMode: 'sampled'}],
+  ['#x=0.25&y=0&zoom=33.7&iter=50000', {x: '0.25', y: '0', zoom: '33.7', iterationMode: 'manual', iterations: '50000'}],
+  ['{"center_x":"0.25","center_y":"0","zoom_exponent":"33.7","iterations":12032,"iteration_mode":"sampled"}',
+    {x: '0.25', y: '0', zoom: '33.7', iterationMode: 'sampled'}],
+  ['{"center_x":"0.25","center_y":"0","zoom_exponent":"33.7","iterations":50000,"iteration_mode":"manual"}',
+    {x: '0.25', y: '0', zoom: '33.7', iterationMode: 'manual', iterations: '50000'}],
+  ['<mb:CenterX>0.25</mb:CenterX><mb:Iterations>777</mb:Iterations><mb:IterationMode>manual</mb:IterationMode>',
+    {x: '0.25', iterationMode: 'manual', iterations: '777'}],
+  ['{"center_x":"0.25","iterations":9216,"iteration_mode":"standard"}', {x: '0.25', iterationMode: 'standard'}],
+  ['{"center_x":"0.25","iteration_mode":"manual"}', {x: '0.25'}],
+  ['#x=1&y=0&zoom=2&iter=auto', {x: '1', y: '0', zoom: '2'}]
+]) same(extractView(input), expected, `extractView(${JSON.stringify(input.slice(0, 50))})`);
+for (const [input, expected] of [['50.000', 50000], ['50,000', 50000], [' 1 234 567 ', 1234567], ["10'000", 10000],
+  ['9216', 9216], ['', null], ['1e5', null], ['-20', null], ['12a', null]])
+  same(parseIterations(input), expected, `parseIterations(${JSON.stringify(input)})`);
+same(viewInput({x: '0.25', y: '0', zoom: '33.7', iterationMode: 'manual', iterations: '50.000'}, viewFromFragment).fragment,
+  '#x=0.25&y=0&zoom=33.7&iter=50000', 'manual limit in the typed link');
+same(viewInput({x: '0.25', y: '0', zoom: '33.7', iterationMode: 'sampled', iterations: '12.032'}, viewFromFragment).fragment,
+  '#x=0.25&y=0&zoom=33.7&iter=sampled', 'sampled mode ignores the shown number');
+same(viewInput({x: '0.25', y: '0', zoom: '33.7', iterationMode: 'standard', iterations: 'x'}, viewFromFragment).fragment,
+  '#x=0.25&y=0&zoom=33.7', 'standard mode has no parameter');
+for (const iterations of ['', '15', '10000001', 'abc'])
+  same(viewInput({x: '0', y: '0', zoom: '1', iterationMode: 'manual', iterations}, viewFromFragment).errors,
+    {iterations: 'iterationsRange'}, `manual limit ${JSON.stringify(iterations)} rejected`);
 same(viewInput({x: '-0,75', y: '0,1', zoom: '7'}, viewFromFragment).target,
   viewFromFragment('#x=-0.75&y=0.1&zoom=7'), 'typed view equals the linked view');
 const deepX = '-1.' + '7'.repeat(2000);

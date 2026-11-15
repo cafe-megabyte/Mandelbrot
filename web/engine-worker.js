@@ -84,6 +84,23 @@ self.onmessage = ({data}) => {
       configuredGeneration = -1;
       return;
     }
+    if (data.type === 'probe') {
+      // Sampled iteration limit: escape time of one point, before the frame's
+      // reference or configuration. Reuses the deep workspace, so this
+      // worker's stored reference and configuration become invalid.
+      let bits = Math.max(data.bits, requestedPrecision(data.minimumBits)), escape = -1;
+      configuredGeneration = referenceGeneration = -1; precisionBits = 0;
+      const started = performance.now();
+      for (let attempt = 0; attempt < 8 && escape < 0; ++attempt, bits += 64) {
+        if (!engine.deep_allocate(bits, 16)) throw new Error('Deep zoom memory exhausted');
+        writeCentre(engine, data);
+        const result = engine.deep_probe(BigInt(data.real) < 0n ? -1 : 1, BigInt(data.imag) < 0n ? -1 : 1, data.limit) >>> 0;
+        if (result !== 0xffffffff) escape = result;
+      }
+      self.postMessage({type: 'probe', generation: data.generation, index: data.index, escape,
+        milliseconds: performance.now() - started});
+      return;
+    }
     if (data.type !== 'render') return;
     const started = performance.now();
     configure(data);

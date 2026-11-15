@@ -553,6 +553,40 @@ unsigned deep_reference(unsigned batch) {
     return precision_needed || reference_truncated || reference_iteration==reference_limit || bailout_margin[reference_iteration].r>0;
 }
 unsigned deep_needs_precision(void){return precision_needed;}
+/* Escape probe for the "sampled" iteration limit (web/app.js). Iterates the
+ * fixed-point orbit of the point written at deep_input_address() without
+ * storing samples, using deep_reference's certified error recurrence, escape
+ * test and exact periodicity check. Only the workspace of a deep_allocate is
+ * used; any stored reference is invalidated. Returns the escape iteration
+ * (1..limit), 0 when the point provably repeats or stays bounded through
+ * limit, or UINT32_MAX when the precision does not suffice (retry with more
+ * bits). The result only chooses an iteration limit; no pixel depends on it. */
+unsigned deep_probe(int real_sign,int imag_sign,unsigned limit){
+    prefix_dd_active=prefix_dd_used=0;orbit_double_ready=0;deep_header->count=0;
+    cr_sign=real_sign;ci_sign=imag_sign;xr_sign=xi_sign=1;
+    clear_big(xr_big);clear_big(xi_big);
+    clear_big(checkpoint_real);clear_big(checkpoint_imag);checkpoint_iteration=0;checkpoint_rs=checkpoint_is=1;
+    Extended error={0},previous={0};
+    for(unsigned n=1;n<=limit;++n){
+        rounded_product=0;
+        orbit_step(cr_big,cr_sign,ci_big,ci_sign);
+        Extended z=current_big();
+        error=mul_ext(add_ext(scale_ext(previous,2),error),error);
+        if(rounded_product)error=add_ext(error,ext(4,0,-32*(int)fraction));
+        if(error.r && !less_ext(error,mul_ext(norm_ext(z),ext(1,0,-64))))return UINT32_MAX;
+        double magnitude=escape_magnitude(z);
+        Extended margin=absd(magnitude-4)<1e-10?precise_margin():ext(magnitude-4,0,0);
+        if(margin.r>0)return n;
+        previous=norm_ext(z);
+        if(!(n%16)){
+            if(!error.r && xr_sign==checkpoint_rs && xi_sign==checkpoint_is &&
+               !compare_big(xr_big,checkpoint_real) && !compare_big(xi_big,checkpoint_imag))return 0;
+            copy_big(checkpoint_real,xr_big);copy_big(checkpoint_imag,xi_big);
+            checkpoint_iteration=n;checkpoint_rs=xr_sign;checkpoint_is=xi_sign;
+        }
+    }
+    return 0;
+}
 static Approximation single_bla(unsigned n) {
     Extended a=scale_ext(orbit[n],2),radius=norm_ext(a);radius.e-=40;
     if(!radius.r)return (Approximation){0};

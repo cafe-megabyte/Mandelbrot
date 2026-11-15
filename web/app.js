@@ -1,6 +1,6 @@
 import {createResizeScheduler} from './resize-scheduler.js';
 import {createImageExport} from './image-export.js';
-import {createView, fixedDecimal, previewTransform, viewFragment, viewFromFragment} from './view.js';
+import {createView, fixedDecimal, previewTransform, probeLimit, probePoints, sampledIterations, standardIterations, viewFragment, viewFromFragment} from './view.js';
 import {createNavigation} from './navigation.js';
 import {createMenu} from './menu.js';
 import {createOverview} from './overview.js';
@@ -40,6 +40,8 @@ export async function start(root, options = {}) {
   let disposed = false, pending, frameRequest = 0, selectionRequest = 0, navigationActive = false, previewWindow = false;
   let physicalSize, replacementCount = 0, fullscreenPending = false, referenceWorker, referenceIterations = 0;
   let referencePreparing = false, viewURL = location.hash, linkFields = null;
+  // Sampled iteration limits by view and raster; probes are deterministic.
+  const sampledCache = new Map();
   let progress, progressFill, progressPill, progressCompleted, progressPercent, progressTotal;
   const progressLanguage = (navigator.languages?.[0] || navigator.language || 'en')
     .toLowerCase().split('-')[0] === 'de' ? 'de' : 'en';
@@ -96,10 +98,27 @@ export async function start(root, options = {}) {
     fromFragment: viewFromFragment, setView: showView, exportStatus, toggleFullscreen, showOverview: overview.open,
     fullscreenAvailable, fullscreenActive: () => !!document.fullscreenElement,
     currentFields: () => {
-      const current = currentView();
-      if (linkFields?.revision === current.revision) return linkFields;
-      return {x: fixedDecimal(current.real, current.bits), y: fixedDecimal(current.imag, current.bits), zoom: String(current.zoom)};
+      const current = currentView(), iteration = {iterationMode: current.iterationMode, manualIterations: current.manualIterations};
+      if (linkFields?.revision === current.revision) return {...linkFields, ...iteration};
+      return {x: fixedDecimal(current.real, current.bits), y: fixedDecimal(current.imag, current.bits), zoom: String(current.zoom), ...iteration};
+    },
+    // Standard limit for a typed zoom on this raster, and the sampled limit
+    // of the current view once its probes have run.
+    iterationStatus: zoom => {
+      const current = currentView(), raster = rasterSize(), level = Number(zoom);
+      const standard = Number.isFinite(level) && level >= 0 && raster
+        ? standardIterations(level, raster.width, raster.height) : current.standardIterations;
+      const sampled = pending?.sampled && pending.view.revision === current.revision &&
+        (!Number.isFinite(level) || level === current.zoom) ? pending.sampled : null;
+      return {standard, sampled};
     }});
+  function rasterSize() {
+    const rect = root.getBoundingClientRect(), dpr = devicePixelRatio || 1;
+    const exact = physicalSize && physicalSize.dpr === dpr && physicalSize.cssWidth === rect.width &&
+      physicalSize.cssHeight === rect.height ? physicalSize : null;
+    const width = exact ? exact.width : Math.round(rect.width*dpr), height = exact ? exact.height : Math.round(rect.height*dpr);
+    return width && height ? {width, height} : null;
+  }
   // Until the view moves, the menu offers the link's own short digits instead
   // of the longer exact binary expansion of the same coordinates.
   function rememberLink(target) {
@@ -163,6 +182,19 @@ export async function start(root, options = {}) {
         if (data.type === 'error') {
           if (!slot.ready) { clearTimeout(timer); reject(new Error(data.message)); }
           else lostSlot(slot, new Error(data.message));
+          return;
+        }
+        if (data.type === 'probe') {
+          slot.busy = false; slot.job = null;
+          // The probe reused the worker's deep workspace.
+          slot.configuredGeneration = slot.referenceGeneration = undefined;
+          const frame = pending;
+          if (!disposed && frame?.probe && data.generation === frame.generation) {
+            frame.probe.escapes.push(data.escape);
+            frame.probe.milliseconds += data.milliseconds || 0;
+            if (frame.probe.escapes.length === frame.probe.count) finishProbes(frame);
+          }
+          for (const other of slots) dispatch(other);
           return;
         }
         if (data.type !== 'tile') return;
@@ -231,7 +263,8 @@ export async function start(root, options = {}) {
   function lostSlot(slot, error) {
     if (disposed || !slots.includes(slot)) return;
     console.error('Mandelbrot worker:', error);
-    if (slot.job && pending && slot.job.generation === pending.generation) pending.retry.push(slot.job);
+    if (slot.job && pending && slot.job.generation === pending.generation)
+      (slot.job.type === 'probe' ? pending.probe?.jobs : pending.retry)?.push(slot.job);
     slot.worker.terminate(); slots.splice(slots.indexOf(slot), 1);
     if (++replacementCount <= 2) newSlot().catch(fail);
     else fail(error);
@@ -242,6 +275,13 @@ export async function start(root, options = {}) {
     if (buffer) slot.buffers.push(buffer);
     if (!pending || slot.busy || !slot.ready || pending.completed === pending.total) return;
     if (!scheduler.accept(pending.id)) return;
+    if (pending.probe) {
+      const probe = pending.probe.jobs.pop();
+      if (!probe) return;
+      slot.busy = true; slot.job = probe; slot.sentAt = performance.now();
+      slot.worker.postMessage(probe);
+      return;
+    }
     if (pending.view.perturb && !pending.reference) return;
     let job = pending.retry.pop();
     if (!job) {
@@ -587,10 +627,6 @@ export async function start(root, options = {}) {
     root.dataset.zoom = String(size.view.zoom);
     root.dataset.iterations = String(size.view.iterations);
     root.dataset.deep = String(size.view.deep);
-    for (const slot of [...slots]) if (slot.memoryIterations &&
-        (!size.view.deep || size.view.iterations*2 < slot.memoryIterations)) {
-      slot.worker.terminate(); slots.splice(slots.indexOf(slot),1); newSlot().catch(fail);
-    }
     const frame = pending;
     if(options.progressive!==false)frame.presentation=createPresentation(frame,detail=>presented(frame,detail),
       {failed:fail,retainPixels:!analyticInterior});
@@ -601,8 +637,50 @@ export async function start(root, options = {}) {
     // view is complete. Initial/window resize retain the existing presentation.
     if (!frame.presentation && job.kind === 'final' && !size.view.revision)
       frame.revealTimer = setTimeout(() => reveal(frame), 500);
-    if (size.view.perturb) {
-      if (referenceWorker && size.view.iterations*2<referenceIterations) {
+    const key = JSON.stringify([size.view.real,size.view.imag,size.view.bits,size.view.mantissa,size.view.exponent,size.width,size.height]);
+    if (size.view.iterationMode !== 'sampled') beginWork(frame);
+    else if (sampledCache.has(key)) applySampled(frame, sampledCache.get(key));
+    else {
+      // Escape times of fixed sample points choose this frame's limit before
+      // any reference or tile work; workers run them in parallel.
+      const limit = probeLimit(size.view.standardIterations);
+      const minimumBits = Math.ceil((-size.view.exponent + 160) / 32) * 32;
+      const jobs = probePoints(size.view,size.width,size.height).map((point,index) =>
+        ({type:'probe', generation:frame.generation, index, ...point, minimumBits, limit}));
+      frame.probe = {key, jobs: jobs.reverse(), count: jobs.length, escapes: [], milliseconds: 0, started: performance.now()};
+      if (!jobs.length) finishProbes(frame);
+      else for (const slot of slots) dispatch(slot);
+    }
+  }
+
+  function finishProbes(frame) {
+    const result = {...sampledIterations(frame.view.standardIterations, frame.probe.escapes),
+      probes: frame.probe.count, milliseconds: performance.now() - frame.probe.started};
+    sampledCache.set(frame.probe.key, result);
+    if (sampledCache.size > 16) sampledCache.delete(sampledCache.keys().next().value);
+    frame.probe = null;
+    applySampled(frame, result);
+  }
+
+  function applySampled(frame, result) {
+    frame.sampled = result;
+    frame.view = {...frame.view, iterations: result.iterations};
+    root.dataset.iterations = String(result.iterations);
+    root.dispatchEvent(new CustomEvent('mandelbrot-iterations', {bubbles: true, detail: {
+      generation: frame.generation, mode: 'sampled', standard: frame.view.standardIterations, ...result}}));
+    beginWork(frame);
+  }
+
+  // The frame's iteration limit is final here: free oversized deep memory,
+  // prepare a global reference if needed and start the tiles.
+  function beginWork(frame) {
+    if (disposed || pending !== frame) return;
+    for (const slot of [...slots]) if (slot.memoryIterations &&
+        (!frame.view.deep || frame.view.iterations*2 < slot.memoryIterations)) {
+      slot.worker.terminate(); slots.splice(slots.indexOf(slot),1); newSlot().catch(fail);
+    }
+    if (frame.view.perturb) {
+      if (referenceWorker && frame.view.iterations*2<referenceIterations) {
         destroyReference();
       }
       if (!referenceWorker) {
@@ -610,7 +688,7 @@ export async function start(root, options = {}) {
         referenceWorker.postMessage({type:'init',module,engineOptions:options.engineOptions});
       }
       const worker = referenceWorker;
-      referenceIterations=Math.max(referenceIterations,size.view.iterations);
+      referenceIterations=Math.max(referenceIterations,frame.view.iterations);
       worker.onmessage = ({data}) => {
         if (disposed || referenceWorker !== worker || data.generation !== frame.generation) return;
         if (data.type !== 'reference' && data.type !== 'error') return;

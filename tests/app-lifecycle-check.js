@@ -431,6 +431,44 @@ async function lifecycleFixture({width = 33, height = 17, zoom = 400, preview = 
     assertLifecycle(worker.messages.some(m=>m.type==='cancel') && f.active('engine').some(w=>w.jobs.length),'Final work waited for the WASM preview');
     f.complete();f.app.dispose();assertLifecycle(!f.timers.size && !f.errors.length,'Live preview lifecycle leaked resources');
   }
-  report('App lifecycle: active reference abort, idle cache reuse, stale replies, preview supersession, transfer ownership, compact/minimum tile policies and telemetry, first-tile events and disposal passed.');
+  {
+    // Sampled iteration limit: probes run before the reference and the tiles,
+    // their result sets the frame's limit, and a repeated view reuses it.
+    const f = await lifecycleFixture({width: 66, height: 34});
+    f.active('reference')[0].reference(); f.complete();
+    const target = {real: '0', imag: '1', zoom: 401, iterationMode: 'sampled'};
+    f.app.setView(target); await f.advance(16);
+    const engine = f.active('engine')[0], reference = () => f.active('reference')[0];
+    const probes = () => engine.messages.filter(message => message.type === 'probe');
+    const first = probes()[0];
+    assertLifecycle(first && !engine.jobs.length && !(reference()?.messages || []).some(message =>
+      message.type === 'prepare' && message.generation === first.generation), 'Sampled frame did not probe first');
+    const standard = first.limit / 4;
+    for (let answered = 0; answered < 9; ++answered) {
+      const probe = probes()[answered];
+      if (!probe) break;
+      engine.emit({type: 'probe', generation: probe.generation, index: probe.index, escape: answered ? 0 : standard * 2, milliseconds: 1});
+      await f.advance(0);
+    }
+    const expected = Math.ceil(1.25 * standard * 2 / 256) * 256, count = probes().length;
+    assertLifecycle(count > 0 && count <= 9 && f.root.dataset.iterations === String(expected),
+      `Sampled limit ${f.root.dataset.iterations}, expected ${expected}`);
+    const prepare = [...reference().messages].reverse().find(message => message.type === 'prepare');
+    assertLifecycle(prepare?.view.iterations === expected && prepare.view.iterationMode === 'sampled',
+      'Reference was not prepared with the sampled limit');
+    reference().reference(); f.complete();
+    const exported = f.exportFrames.at(-1);
+    assertLifecycle(exported.view.iterations === expected && exported.view.iterationMode === 'sampled',
+      'Exported frame lost the sampled limit');
+    f.app.setView({...target}); await f.advance(16);
+    assertLifecycle(probes().length === count && f.root.dataset.iterations === String(expected),
+      'Repeated sampled view probed again');
+    f.active('reference')[0].reference(); f.complete();
+    f.app.setView({real: '0', imag: '1', zoom: 401, iterationMode: 'manual', manualIterations: 777}); await f.advance(16);
+    assertLifecycle(probes().length === count && f.root.dataset.iterations === '777', 'Manual limit was probed or ignored');
+    f.active('reference')[0].reference(); f.complete(); f.app.dispose();
+    assertLifecycle(!f.errors.length && !f.timers.size, 'Sampled lifecycle leaked resources');
+  }
+  report('App lifecycle: sampled iteration probes, active reference abort, idle cache reuse, stale replies, preview supersession, transfer ownership, compact/minimum tile policies and telemetry, first-tile events and disposal passed.');
   testDone = true;
 })().catch(error => { report(String(error.stack || error)); });

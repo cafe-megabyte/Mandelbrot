@@ -2,6 +2,7 @@
 // coordinate entry.
 // The dialog lives outside the viewport element, so navigation never sees its
 // pointer, wheel or keyboard events. It is built lazily on first use.
+import {ITERATION_MODES, MANUAL_ITERATIONS, iterationParameter, validManualIterations} from './view.js';
 
 const COPY = {
   en: {
@@ -11,7 +12,16 @@ const COPY = {
     x: 'Centre x', y: 'Centre y', zoom: 'Zoom (power of 2)', paste: 'Paste a URL or image metadata',
     pastePlaceholder: 'https://…#x=…&y=…&zoom=… or {"center_x": …}', found: 'Found:', nothing: 'No coordinates found',
     show: 'Show', back: 'Back', number: 'Enter a number', zoomRange: 'Enter a zoom of 0 or more',
-    zoomLarge: 'This zoom is too large', invalid: "These coordinates can't be shown"
+    zoomLarge: 'This zoom is too large', invalid: "These coordinates can't be shown",
+    iterations: 'Iteration limit', standard: 'Standard', sampled: 'Sampled', manual: 'Manual',
+    halve: 'Halve', double: 'Double', iterationCount: 'Iterations',
+    explainStandard: 'Grows with the zoom only, wherever you look.',
+    explainSampled: 'Tests 9 points of the view first and raises the limit if they escape later.',
+    explainManual: 'Fixed number: stays the same while zooming and is saved in the URL.',
+    hintStandard: 'Calculated from the zoom', hintPending: 'Standard {s} · determined when shown',
+    hintSampled: 'Standard {s} · latest escape of the sample points: {e}', hintNone: 'Standard {s} · no sample point escapes',
+    below: 'Below standard ({s}): faster, more black', above: 'Above standard ({s})', equal: 'Same as standard',
+    iterationsRange: 'Enter a whole number from {min} to {max}'
   },
   de: {
     menu: 'Mandelbrot-Menü', save: 'Bild speichern', preparing: 'PNG wird vorbereitet…', calculating: 'Wird berechnet…',
@@ -20,7 +30,16 @@ const COPY = {
     x: 'Mittelpunkt x', y: 'Mittelpunkt y', zoom: 'Zoom (Zweierpotenz)', paste: 'URL oder Bild-Metadaten einfügen',
     pastePlaceholder: 'https://…#x=…&y=…&zoom=… oder {"center_x": …}', found: 'Erkannt:', nothing: 'Keine Koordinaten gefunden',
     show: 'Anzeigen', back: 'Zurück', number: 'Zahl eingeben', zoomRange: 'Zoom ab 0 eingeben',
-    zoomLarge: 'Dieser Zoom ist zu groß', invalid: 'Diese Koordinaten lassen sich nicht anzeigen'
+    zoomLarge: 'Dieser Zoom ist zu groß', invalid: 'Diese Koordinaten lassen sich nicht anzeigen',
+    iterations: 'Iterationsgrenze', standard: 'Standard', sampled: 'Abgetastet', manual: 'Manuell',
+    halve: 'Halbieren', double: 'Verdoppeln', iterationCount: 'Iterationen',
+    explainStandard: 'Wächst nur mit dem Zoom, unabhängig davon, wohin man schaut.',
+    explainSampled: 'Rechnet vorher 9 Punkte des Ausschnitts durch und erhöht die Grenze, wenn sie später entkommen.',
+    explainManual: 'Feste Zahl: bleibt beim Zoomen gleich und wird in der URL gespeichert.',
+    hintStandard: 'Aus dem Zoom berechnet', hintPending: 'Standard {s} · wird beim Anzeigen ermittelt',
+    hintSampled: 'Standard {s} · späteste Flucht der Stützpunkte: {e}', hintNone: 'Standard {s} · kein Stützpunkt entkommt',
+    below: 'Unter Standard ({s}): schneller, mehr Schwarz', above: 'Über Standard ({s})', equal: 'Entspricht dem Standard',
+    iterationsRange: 'Ganze Zahl von {min} bis {max} eingeben'
   }
 };
 
@@ -45,6 +64,13 @@ export function parseDecimal(text) {
   return sign + whole + (fraction ? '.' + fraction : '');
 }
 
+// Iteration limits are whole numbers: spaces, points, commas, apostrophes and
+// underscores can only be digit grouping. Returns a Number or null.
+export function parseIterations(text) {
+  const digits = String(text ?? '').replace(/[\s\u00a0\u202f\u2009.,'’_]/g, '');
+  return /^\d{1,12}$/.test(digits) ? Number(digits) : null;
+}
+
 // Pulls x, y and zoom out of any pasted text: a full URL or fragment, the PNG's
 // JSON (valid or not), XMP or tEXt dumps. Nothing is validated as a whole.
 export function extractView(text) {
@@ -59,13 +85,30 @@ export function extractView(text) {
     const match = field(keys).exec(source);
     if (match) result[name] = match[1];
   }
+  // Links carry iter=sampled or iter=<number>; metadata carries the mode and
+  // the limit used. A limit without "manual" mode is the standard of that image.
+  const link = /(?:^|[^\w.-])iter\s*=\s*(standard|sampled|\d+)/i.exec(source);
+  const mode = /iteration_?mode[\\"']*\s*[:=>]\s*[\\"']*\s*(standard|sampled|manual)/i.exec(source);
+  const limit = /(?:^|[^\w.-])(?:mb:)?iterations[\\"']*\s*[:=>]\s*[\\"']*\s*(\d+)/i.exec(source);
+  if (mode) {
+    result.iterationMode = mode[1].toLowerCase();
+    if (result.iterationMode === 'manual') {
+      if (limit) result.iterations = limit[1]; else delete result.iterationMode;
+    }
+  } else if (link) {
+    const value = link[1].toLowerCase();
+    if (/^\d+$/.test(value)) { result.iterationMode = 'manual'; result.iterations = value; }
+    else result.iterationMode = value;
+  }
   return result;
 }
 
 // Field values to a view target, or per-field error keys. `fromFragment` is the
 // URL parser, so typed coordinates obey exactly the same limits as links.
-export function viewInput({x, y, zoom}, fromFragment) {
+export function viewInput({x, y, zoom, iterationMode = 'standard', iterations}, fromFragment) {
   const errors = {}, real = parseDecimal(x), imag = parseDecimal(y), level = parseDecimal(zoom);
+  const manual = iterationMode === 'manual' ? parseIterations(iterations) : null;
+  if (iterationMode === 'manual' && !validManualIterations(manual)) errors.iterations = 'iterationsRange';
   if (real === null) errors.x = 'number';
   if (imag === null) errors.y = 'number';
   if (level === null) errors.zoom = 'number';
@@ -73,7 +116,8 @@ export function viewInput({x, y, zoom}, fromFragment) {
   else if (!(512 + 256 * Math.ceil(Number(level)) <= 0x7fffffbf)) errors.zoom = 'zoomLarge';
   if (Object.keys(errors).length) return {errors};
   // The typed digits are the shortest link that restores exactly this view.
-  const fragment = `#x=${real}&y=${imag}&zoom=${level.replace(/^-/, '')}`, target = fromFragment(fragment);
+  const fragment = `#x=${real}&y=${imag}&zoom=${level.replace(/^-/, '')}${iterationParameter(iterationMode, manual)}`;
+  const target = fromFragment(fragment);
   return target ? {target, fragment} : {errors: {form: 'invalid'}};
 }
 
@@ -111,6 +155,17 @@ dialog.mandelbrot-menu,dialog.mandelbrot-menu *{touch-action:pan-y;overscroll-be
 .mandelbrot-menu [aria-invalid=true]{border-color:#ff8f8f}
 .mandelbrot-menu .mm-note{min-height:1.2em;margin:4px 0 0;font-size:12px;color:rgba(244,247,255,.6)}
 .mandelbrot-menu .mm-error{color:#ff9c9c}
+.mandelbrot-menu .mm-segments{display:flex;border:1px solid rgba(255,255,255,.2);border-radius:8px;overflow:hidden}
+.mandelbrot-menu .mm-segments button{flex:1;min-width:0;min-height:40px;padding:0 6px;border:0;background:none;color:inherit;font:inherit;
+  font-size:14px;cursor:pointer}
+.mandelbrot-menu .mm-segments button+button{border-left:1px solid rgba(255,255,255,.2)}
+.mandelbrot-menu .mm-segments button[aria-pressed=true]{background:#b4ffff;color:#05262a;font-weight:500}
+.mandelbrot-menu .mm-iteration-row{display:flex;gap:8px;margin-top:8px}
+.mandelbrot-menu .mm-iteration-row input{flex:1;min-width:0;width:auto}
+.mandelbrot-menu .mm-iteration-row button{flex:none;min-width:44px;min-height:36px;border-radius:8px;border:1px solid rgba(255,255,255,.25);
+  background:none;color:inherit;font:inherit;font-size:14px;cursor:pointer}
+.mandelbrot-menu input.mm-derived{color:rgba(244,247,255,.55)}
+.mandelbrot-menu .mm-explain{margin:8px 0 0;font-size:12px;color:rgba(244,247,255,.8)}
 .mandelbrot-menu .mm-buttons{display:flex;gap:10px;justify-content:flex-end;margin-top:16px}
 .mandelbrot-menu .mm-buttons button{min-height:40px;padding:0 18px;border-radius:8px;border:1px solid rgba(255,255,255,.25);background:none;
   color:inherit;font:inherit;cursor:pointer}
@@ -126,6 +181,10 @@ dialog.mandelbrot-menu,dialog.mandelbrot-menu *{touch-action:pan-y;overscroll-be
 export function createMenu(api) {
   const text = COPY[api.language] || COPY.en, documentRef = api.document || document;
   let style, dialog, actions, form, items = {}, fields = {}, notes = {}, timer = 0, closeTimer = 0, disposed = false;
+  let iterationMode = 'standard', modeButtons = {}, explain;
+  const numberFormat = new Intl.NumberFormat(api.language === 'de' ? 'de-DE' : 'en-US');
+  const format = value => numberFormat.format(value);
+  const fill = (template, values) => template.replace(/\{(\w+)\}/g, (_, key) => values[key]);
   function icon(name) {
     const svg = documentRef.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('aria-hidden', 'true');
@@ -158,6 +217,80 @@ export function createMenu(api) {
     control.style.height = 'auto';
     control.style.height = `${Math.min(control.scrollHeight + 2, control.name === 'paste' ? 160 : 132)}px`;
   }
+  // Standard | Sampled | Manual, the limit in use and one line on each mode.
+  function iterationBlock() {
+    const id = 'mandelbrot-menu-iterations', label = documentRef.createElement('label');
+    label.id = `${id}-label`; label.htmlFor = id; label.textContent = text.iterations;
+    const group = documentRef.createElement('div'); group.className = 'mm-segments';
+    group.setAttribute('role', 'group'); group.setAttribute('aria-labelledby', label.id);
+    for (const mode of ITERATION_MODES) {
+      const button = documentRef.createElement('button'); button.type = 'button'; button.textContent = text[mode];
+      button.addEventListener('click', () => {
+        if (mode === 'manual' && iterationMode !== 'manual' && parseIterations(fields.iterations.value) === null)
+          fields.iterations.value = format(api.iterationStatus?.(fields.zoom.value)?.standard ?? MANUAL_ITERATIONS.min);
+        setIterationMode(mode);
+      });
+      group.append(button); modeButtons[mode] = button;
+    }
+    const row = documentRef.createElement('div'); row.className = 'mm-iteration-row';
+    const control = documentRef.createElement('input');
+    control.id = id; control.name = 'iterations'; control.inputMode = 'numeric'; control.spellcheck = false;
+    control.setAttribute('autocomplete', 'off'); control.setAttribute('autocorrect', 'off');
+    control.setAttribute('aria-label', `${text.iterations}: ${text.iterationCount}`);
+    const note = documentRef.createElement('p'); note.className = 'mm-note'; note.id = `${id}-note`;
+    explain = documentRef.createElement('p'); explain.className = 'mm-explain'; explain.id = `${id}-explain`;
+    control.setAttribute('aria-describedby', `${explain.id} ${note.id}`);
+    // Typing a number is a manual limit; tabbing through keeps the mode.
+    control.addEventListener('input', () => {
+      if (iterationMode !== 'manual') setIterationMode('manual', false);
+      clearError('iterations');
+    });
+    const step = (name, factor) => {
+      const button = documentRef.createElement('button'); button.type = 'button';
+      button.textContent = factor < 1 ? '÷2' : '×2'; button.setAttribute('aria-label', text[name]);
+      button.addEventListener('click', () => {
+        const current = parseIterations(control.value) ?? api.iterationStatus?.(fields.zoom.value)?.standard ?? MANUAL_ITERATIONS.min;
+        const next = factor < 1 ? Math.floor(current / 2) : current * 2;
+        // Switch first: refreshing a derived mode would replace the new value.
+        setIterationMode('manual', false);
+        control.value = format(Math.min(MANUAL_ITERATIONS.max, Math.max(MANUAL_ITERATIONS.min, next)));
+        clearError('iterations');
+      });
+      return button;
+    };
+    row.append(step('halve', 0.5), control, step('double', 2));
+    form.append(label, group, row, explain, note); fields.iterations = control; notes.iterations = note;
+  }
+  function setIterationMode(mode, focus = true) {
+    iterationMode = mode;
+    for (const [name, button] of Object.entries(modeButtons)) button.setAttribute('aria-pressed', String(name === mode));
+    if (mode !== 'manual') clearError('iterations');
+    refreshIterations();
+    if (focus && mode === 'manual') { fields.iterations.focus(); fields.iterations.select?.(); }
+  }
+  // The field always shows the limit that applies; derived limits are muted.
+  function refreshIterations() {
+    if (!fields.iterations) return;
+    const status = api.iterationStatus?.(parseDecimal(fields.zoom.value) ?? fields.zoom.value) || {};
+    const standard = status.standard === undefined || status.standard === null ? '' : format(status.standard);
+    const control = fields.iterations, note = notes.iterations;
+    control.classList.toggle('mm-derived', iterationMode !== 'manual');
+    explain.textContent = text[`explain${iterationMode[0].toUpperCase()}${iterationMode.slice(1)}`];
+    if (iterationMode === 'standard') { control.value = standard; control.placeholder = ''; }
+    else if (iterationMode === 'sampled') {
+      control.value = status.sampled ? format(status.sampled.iterations) : ''; control.placeholder = status.sampled ? '' : '…';
+    }
+    if (control.getAttribute('aria-invalid') === 'true') return;
+    note.classList.remove('mm-error');
+    if (iterationMode === 'standard') note.textContent = text.hintStandard;
+    else if (iterationMode === 'sampled') note.textContent = !status.sampled ? fill(text.hintPending, {s: standard}) :
+      fill(status.sampled.escape > 0 ? text.hintSampled : text.hintNone, {s: standard, e: format(status.sampled.escape)});
+    else {
+      const value = parseIterations(control.value);
+      note.textContent = value === null || !standard ? '' : value < status.standard ? fill(text.below, {s: standard}) :
+        value > status.standard ? fill(text.above, {s: standard}) : text.equal;
+    }
+  }
   function build() {
     style = documentRef.createElement('style'); style.textContent = STYLE; documentRef.head.append(style);
     dialog = documentRef.createElement('dialog'); dialog.className = 'mandelbrot-menu';
@@ -171,7 +304,7 @@ export function createMenu(api) {
     const separator = documentRef.createElement('div'); separator.className = 'mm-separator'; actions.append(separator);
     item('close', text.close, close);
     form = documentRef.createElement('form'); form.noValidate = true; form.hidden = true;
-    field('x', true); field('y', true); field('zoom', false); field('paste', true);
+    field('x', true); field('y', true); field('zoom', false); iterationBlock(); field('paste', true);
     fields.paste.placeholder = text.pastePlaceholder;
     fields.paste.addEventListener('input', pasted);
     notes.form = documentRef.createElement('p'); notes.form.className = 'mm-note mm-error'; notes.form.setAttribute('role', 'alert');
@@ -187,7 +320,7 @@ export function createMenu(api) {
         event.preventDefault(); apply();
       }
     });
-    fields.zoom.addEventListener('input', zoomHint);
+    fields.zoom.addEventListener('input', () => { zoomHint(); refreshIterations(); });
     dialog.append(actions, form); documentRef.body.append(dialog);
     // A click on the backdrop targets the dialog itself; its content never does.
     dialog.addEventListener('click', event => { if (event.target === dialog) close(); });
@@ -208,6 +341,11 @@ export function createMenu(api) {
     items.save.button.disabled = !status.file;
     items.save.hint.textContent = status.file ? `PNG · ${status.width} × ${status.height}`
       : status.fraction < 1 ? `${text.calculating} ${Math.floor(100 * status.fraction)}${text.percent}` : text.preparing;
+    // A non-standard limit stays visible next to the coordinate entry.
+    const current = api.currentFields?.() || {};
+    const sampled = current.iterationMode === 'sampled' ? api.iterationStatus?.()?.sampled : null;
+    items.coordinates.hint.textContent = current.iterationMode === 'manual' ? `${text.manual} · ${format(current.manualIterations)}`
+      : current.iterationMode === 'sampled' ? (sampled ? `${text.sampled} · ${format(sampled.iterations)}` : text.sampled) : '';
     items.fullscreen.button.hidden = !api.fullscreenAvailable();
     items.fullscreen.caption.textContent = api.fullscreenActive() ? text.exitFullscreen : text.fullscreen;
   }
@@ -229,8 +367,11 @@ export function createMenu(api) {
   function showForm() {
     const current = api.currentFields();
     fields.x.value = current.x; fields.y.value = current.y; fields.zoom.value = current.zoom; fields.paste.value = '';
-    for (const name of ['x', 'y', 'zoom', 'form']) clearError(name);
+    for (const name of ['x', 'y', 'zoom', 'iterations', 'form']) clearError(name);
     notes.paste.textContent = ''; zoomHint();
+    const mode = ITERATION_MODES.includes(current.iterationMode) ? current.iterationMode : 'standard';
+    fields.iterations.value = mode === 'manual' ? format(current.manualIterations) : '';
+    setIterationMode(mode, false);
     dialog.classList.add('mm-form-view'); actions.hidden = true; form.hidden = false;
     for (const control of Object.values(fields)) fit(control);
     fields.x.focus(); fields.x.setSelectionRange?.(0, fields.x.value.length);
@@ -253,7 +394,13 @@ export function createMenu(api) {
       fields[name].value = found[name]; clearError(name); fit(fields[name]);
       names.push(name === 'zoom' ? text.zoom.split(' ')[0] : name);
     }
-    zoomHint();
+    // A pasted view brings its own limit; without one it is the standard.
+    if (found.iterationMode || names.length) {
+      if (found.iterationMode === 'manual') fields.iterations.value = format(Number(found.iterations));
+      clearError('iterations'); setIterationMode(found.iterationMode || 'standard', false);
+      if (found.iterationMode) names.push(text.iterationCount);
+    }
+    zoomHint(); refreshIterations();
     notes.paste.classList.toggle('mm-error', !names.length && !!fields.paste.value.trim());
     notes.paste.textContent = names.length ? `${text.found} ${names.join(', ')}` : fields.paste.value.trim() ? text.nothing : '';
   }
@@ -261,16 +408,19 @@ export function createMenu(api) {
     fields[name]?.removeAttribute('aria-invalid');
     if (notes[name]) { notes[name].textContent = ''; notes[name].classList.remove('mm-error'); }
     if (name === 'zoom') zoomHint();
+    if (name === 'iterations') refreshIterations();
     if (name !== 'form' && notes.form) notes.form.textContent = '';
   }
   function apply() {
-    const {target, fragment, errors} = viewInput({x: fields.x.value, y: fields.y.value, zoom: fields.zoom.value}, api.fromFragment);
+    const {target, fragment, errors} = viewInput({x: fields.x.value, y: fields.y.value, zoom: fields.zoom.value,
+      iterationMode, iterations: fields.iterations.value}, api.fromFragment);
     if (errors) {
       for (const [name, key] of Object.entries(errors)) {
         fields[name]?.setAttribute('aria-invalid', 'true');
-        notes[name].textContent = text[key]; notes[name].classList.add('mm-error');
+        notes[name].textContent = fill(text[key], {min: format(MANUAL_ITERATIONS.min), max: format(MANUAL_ITERATIONS.max)});
+        notes[name].classList.add('mm-error');
       }
-      const first = ['x', 'y', 'zoom'].find(name => errors[name]); if (first) fields[first].focus();
+      const first = ['x', 'y', 'zoom', 'iterations'].find(name => errors[name]); if (first) fields[first].focus();
       return;
     }
     close(); api.setView(target, fragment);

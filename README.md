@@ -13,7 +13,12 @@ after its first successful installation. No external services or dependencies.
   screen, show the current location in the full view (any tap or click returns)
   or enter coordinates. Coordinates accept comma or point as decimal
   separator; zoom is the power of two (`zoom=10` is 1024×). Pasting a link or
-  the PNG's metadata JSON fills in all three fields.
+  the PNG's metadata JSON fills in all fields, including the iteration limit.
+- The iteration limit in the coordinates dialog is **Standard** (grows with the
+  zoom only; no URL parameter), **Sampled** (`&iter=sampled`: nine points of the
+  view are iterated first and the limit rises when they escape late) or
+  **Manual** (`&iter=50000`: a fixed number from 16 to 10,000,000 that stays
+  the same while zooming). A higher limit only turns black pixels into colour.
 - `Enter` opens the menu, `F` toggles full screen, Escape closes either.
 - `R` or `Home` resets the view.
 - Right-click the completed image to copy or save a full-resolution PNG.

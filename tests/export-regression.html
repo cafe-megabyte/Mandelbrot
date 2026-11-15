@@ -15,7 +15,7 @@ let releaseBase, serviceText, createPngMetadata, createView, fixedDecimal;
 const utf8=new TextDecoder('utf-8',{fatal:true});
 const xmpNamespace='https://github.com/cafe-megabyte/Mandelbrot/ns/1.0/';
 const xmpFields=['SchemaVersion','Fractal','CenterX','CenterY','ZoomExponent','ZoomBase','Width','Height',
-  'ImaginaryAxis','PixelMapping','PrecisionBits','Iterations','PixelStepMantissa','PixelStepExponent','ColorSpace','ICCProfile'];
+  'ImaginaryAxis','PixelMapping','PrecisionBits','Iterations','IterationMode','PixelStepMantissa','PixelStepExponent','ColorSpace','ICCProfile'];
 function testView(zoom=5){
   const view=createView();view.set({real:'-0.74364388703715100000000000000000000000000000001',
     imag:'0.13182590420533000000000000000000000000000000003',zoom});return view.snapshot(513,65);
@@ -24,7 +24,7 @@ function assertMetadata(actual,view,width,height){
   const expected={schema_version:1,fractal:'Mandelbrot',center_x:fixedDecimal(view.real,view.bits),
     center_y:fixedDecimal(view.imag,view.bits),zoom_exponent:String(view.zoom),zoom_base:2,width,height,
     imaginary_axis:'up',pixel_mapping:'mandelbrot-view-v1',precision_bits:view.bits,iterations:view.iterations,
-    pixel_step_mantissa:String(view.mantissa),pixel_step_exponent:view.exponent,color_space:'sRGB',icc_profile:'sRGB IEC61966-2.1'};
+    iteration_mode:view.iterationMode,pixel_step_mantissa:String(view.mantissa),pixel_step_exponent:view.exponent,color_space:'sRGB',icc_profile:'sRGB IEC61966-2.1'};
   assert(JSON.stringify(actual)===JSON.stringify(expected),'Metadata differs from final rendering snapshot');
   assert(actual.center_x!==String(Number(actual.center_x))&&actual.center_y!==String(Number(actual.center_y)),
     'High-precision test coordinates do not exceed Number precision');
@@ -50,7 +50,11 @@ function readIfd(bytes,offset){
 function validateExif(bytes,metadata){
   const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
   assert(bytes[0]===0x49&&bytes[1]===0x49&&view.getUint16(2,true)===42&&view.getUint32(4,true)===8,'Bare TIFF header');
-  const ifd=readIfd(bytes,8);assert(ifd.size===4,'Unexpected IFD0 fields');
+  const ifd=readIfd(bytes,8);assert(ifd.size===6,'Unexpected IFD0 fields');
+  assert(ifd.get(0x010d)?.type===2&&utf8.decode(ifd.get(0x010d).data)==='Mandelbrot\0','TIFF DocumentName');
+  const description=ifd.get(0x010e);
+  assert(description?.type===2&&JSON.stringify(JSON.parse(utf8.decode(description.data.subarray(0,-1))))===JSON.stringify(metadata),
+    'TIFF ImageDescription JSON disagrees');
   for(const [tag,key]of [[0xff58,'center_x'],[0xff59,'center_y'],[0xff5a,'zoom_exponent']]){
     const entry=ifd.get(tag);assert(entry?.type===2&&utf8.decode(entry.data.subarray(0,-1))===metadata[key],`Private EXIF ${key}`);
   }
@@ -108,9 +112,9 @@ async function validate(blob,width,height,renderView){
     assert(((crc^0xffffffff)>>>0)===view.getUint32(offset+8+length),'PNG chunk CRC');
     chunks.push({type:utf8.decode(bytes.subarray(offset+4,offset+8)),data:bytes.subarray(offset+8,offset+8+length)});offset+=length+12;
   }
-  assert(chunks.slice(0,10).map(chunk=>chunk.type).join(',')==='IHDR,iCCP,gAMA,cHRM,tEXt,tEXt,tEXt,iTXt,iTXt,eXIf','PNG metadata order');
-  assert(chunks.at(-1).type==='IEND'&&chunks.at(-1).data.length===0&&chunks.length>=12,'PNG termination');
-  assert(chunks.slice(10,-1).every(chunk=>chunk.type==='IDAT'),'PNG IDAT continuity/metadata multiplicity');
+  assert(chunks.slice(0,10).map(chunk=>chunk.type).join(',')==='IHDR,iCCP,gAMA,cHRM,tEXt,tEXt,tEXt,tEXt,iTXt,iTXt,eXIf','PNG metadata order');
+  assert(chunks.at(-1).type==='IEND'&&chunks.at(-1).data.length===0&&chunks.length>=13,'PNG termination');
+  assert(chunks.slice(11,-1).every(chunk=>chunk.type==='IDAT'),'PNG IDAT continuity/metadata multiplicity');
   const header=chunks[0].data;
   assert(header.length===13&&view.getUint32(16)===width&&view.getUint32(20)===height&&header.slice(8).join(',')==='8,6,0,0,0','PNG IHDR');
   const texts=new Map();
@@ -123,6 +127,7 @@ async function validate(blob,width,height,renderView){
   const metadata=JSON.parse(texts.get('Mandelbrot.Metadata'));assertMetadata(metadata,renderView,width,height);
   for(const [keyword,key]of [['Mandelbrot.CenterX','center_x'],['Mandelbrot.CenterY','center_y'],['Mandelbrot.ZoomExponent','zoom_exponent']])
     assert(texts.get(keyword)===metadata[key],`tEXt ${key} disagrees`);
+  assert(JSON.stringify(JSON.parse(texts.get('Description')))===JSON.stringify(metadata),'PNG Description JSON disagrees');
   const xmp=new DOMParser().parseFromString(texts.get('XML:com.adobe.xmp'),'application/xml');
   assert(!xmp.querySelector('parsererror'),'Malformed XMP');
   Object.entries(metadata).forEach(([key,value],i)=>{
@@ -130,7 +135,9 @@ async function validate(blob,width,height,renderView){
     assert(nodes.length===1&&nodes[0].textContent===String(value),`XMP ${key} disagrees`);
     assert(!nodes[0].hasAttributeNS('http://www.w3.org/1999/02/22-rdf-syntax-ns#','datatype'),'XMP coordinates must remain text');
   });
-  validateExif(chunks[9].data,metadata);await validateProfile(chunks);
+  const descriptions=xmp.getElementsByTagNameNS('http://purl.org/dc/elements/1.1/','description');
+  assert(descriptions.length===1&&descriptions[0].textContent===texts.get('Mandelbrot.Metadata'),'XMP dc:description disagrees');
+  validateExif(chunks[10].data,metadata);await validateProfile(chunks);
   // Verify raw sample bytes separately from the browser's colour management.
   const raw=await inflate(await new Blob(chunks.filter(chunk=>chunk.type==='IDAT').map(chunk=>chunk.data)).arrayBuffer());
   assert(raw.length===(width*4+1)*height,'PNG scanline size');
