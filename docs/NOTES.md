@@ -43,6 +43,37 @@ Updated 15 November 2026. Keep this file brief; generated reports belong in
   500 ms delay; tabular figures and stable widths; centred bullet;
   English default (commas), German primary browser language (dots).
 
+## Zoom video (15 Nov)
+
+- Menu "Zoom video": MP4 from the start view (-0.75, zoom 0) to the current
+  view. `video-plan.js` (geometry), `video-export.js` (dialog, own render
+  workers, compositing, WebCodecs H.264), `mp4-muxer.js` (ftyp/moov/mdat,
+  one chunk, JSON metadata as `©cmt`). Check: `tests/video-check.js`.
+- Keyframes at levels j*delta (delta = zoom/ceil(zoom) <= 1), oversampled by
+  2^delta, all centred on the target: frame j..j+1 = keyframe j scaled by
+  <= 2^delta, keyframe j+1 drawn over its centre. Every frame pixel has at
+  least one computed pixel behind it. 40 levels at 30 fps: 41 keyframes
+  instead of ~1300 frames.
+- The frame centre moves from the start centre to the target; the target's
+  offset decays like 2^-z, so early keyframes get a margin (1+2|offset|).
+- Every second keyframe (counted back from the last) skips its inner part,
+  which keyframe j+1 always covers (tiles wholly inside are never sent):
+  ~12% fewer pixels. Holes in every keyframe would nest without end.
+- Exact pixel reuse between keyframes (j's pixels at j+1's grid points) is not
+  used: the grids only align for odd sizes and it would need a pixel mask in
+  the core, for at most a quarter of the pixels.
+- Keyframes use the view's iteration mode on their own raster (standard/
+  sampled per keyframe, manual fixed); shallow keyframes drop surplus bits.
+- Memory: up to four keyframes as 1024 px canvases with an 8 px apron (overlap
+  hides scaling seams). 1080p: ~3844 x 2164 per keyframe.
+- Bitrate 0.3 bit/pixel; lower values showed blocks in smooth gradients.
+- "Faster" calculation oversamples by 2^(delta/2) instead of 2^delta: half the
+  pixels; late in each doubling the outer ring is enlarged by up to 1.41x.
+- The encode loop yields through a MessageChannel, not setTimeout: hidden
+  pages throttle timers to one per second (later one per minute).
+- Measured (6 cores, 1080p, sharp): zoom 14 at 720p in 3 s; zoom 42 portrait
+  1080p in 2:16 (43 keyframes, 1306 frames, 109 MB).
+
 ## Iteration limit modes (15 Nov)
 
 Why sampling exists: the tip of the main cardioid (cusp at x=0.25) "disappeared"

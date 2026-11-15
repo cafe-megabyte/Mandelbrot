@@ -4,6 +4,7 @@ import {createView, fixedDecimal, previewTransform, probeLimit, probePoints, sam
 import {createNavigation} from './navigation.js';
 import {createMenu} from './menu.js';
 import {createOverview} from './overview.js';
+import {createVideoExport} from './video-export.js';
 import {createTileQueue} from './tile-queue.js';
 import {createPresentation} from './presentation.js';
 import {createPreviewRenderer} from './preview.js';
@@ -94,8 +95,16 @@ export async function start(root, options = {}) {
       return physicalSize && physicalSize.dpr === dpr && physicalSize.cssWidth === rect.width && physicalSize.cssHeight === rect.height
         ? {cssWidth: rect.width, cssHeight: rect.height, width: physicalSize.width, height: physicalSize.height} : null;
     }});
+  // Zoom video: its own workers render keyframes of the current view.
+  const video = createVideoExport({language: progressLanguage, document, window, navigator, module,
+    workers: workerCount, engineOptions: options.engineOptions, target: currentView, screen: rasterSize,
+    tilePolicy: target => {
+      const compact = useCompactTiles(target, options);
+      return {adaptive: options.adaptiveTiles !== false, compact, minPixels: minimumTilePixels(target, options, compact)};
+    }});
   const menu = createMenu({language: progressLanguage, document, window, navigator, location,
     fromFragment: viewFromFragment, setView: showView, exportStatus, toggleFullscreen, showOverview: overview.open,
+    videoAvailable: () => options.video !== false && video.available(), exportVideo: video.open,
     fullscreenAvailable, fullscreenActive: () => !!document.fullscreenElement,
     currentFields: () => {
       const current = currentView(), iteration = {iterationMode: current.iterationMode, manualIterations: current.manualIterations};
@@ -761,11 +770,11 @@ export async function start(root, options = {}) {
   function tapped(event) {
     const pictureTarget = event.target.closest('canvas, img.export-image') ||
       (event.target === root && root.querySelector('canvas, img.export-image'));
-    if (disposed || navigation.suppressClick() || event.button !== 0 || !pictureTarget || menu.isOpen() || overview.isOpen()) return;
+    if (disposed || navigation.suppressClick() || event.button !== 0 || !pictureTarget || menu.isOpen() || overview.isOpen() || video.isOpen()) return;
     menu.open();
   }
   function key(event) {
-    if (disposed || event.ctrlKey || event.metaKey || event.altKey || event.isComposing || menu.isOpen() || overview.isOpen() ||
+    if (disposed || event.ctrlKey || event.metaKey || event.altKey || event.isComposing || menu.isOpen() || overview.isOpen() || video.isOpen() ||
         event.target?.closest?.('input, textarea, select, button, a, dialog')) return;
     if (event.key === 'f' || event.key === 'F') { event.preventDefault(); toggleFullscreen(); }
     else if (event.key === 'Enter') { event.preventDefault(); menu.open(); }
@@ -795,7 +804,7 @@ export async function start(root, options = {}) {
     disposed = true; observer.disconnect(); cancelAnimationFrame(frameRequest);cancelAnimationFrame(selectionRequest);
     scheduler.dispose();
     imageExport.dispose();
-    navigation.dispose(); menu.dispose(); overview.dispose(); destroyReference();
+    navigation.dispose(); menu.dispose(); overview.dispose(); video.dispose(); destroyReference();
     previews?.dispose();pending?.presentation?.dispose(pending.shown);
     hideProgress(pending);
     clearTimeout(pending?.revealTimer);

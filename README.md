@@ -19,6 +19,11 @@ after its first successful installation. No external services or dependencies.
   view are iterated first and the limit rises when they escape late) or
   **Manual** (`&iter=50000`: a fixed number from 16 to 10,000,000 that stays
   the same while zooming). A higher limit only turns black pixels into colour.
+- **Zoom video** (menu): an MP4 (H.264) of a zoom from the start view to the
+  current view, at 720p to 4K, 30 or 60 fps and three speeds. Only one
+  oversampled keyframe per doubling of the zoom is calculated; the frames in
+  between are scaled from it, so a 40-level zoom needs 41 keyframes instead of
+  about 1,300 frames. Requires WebCodecs (current Chrome, Edge, Safari, Firefox).
 - `Enter` opens the menu, `F` toggles full screen, Escape closes either.
 - `R` or `Home` resets the view.
 - Right-click the completed image to copy or save a full-resolution PNG.

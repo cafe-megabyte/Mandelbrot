@@ -7,6 +7,7 @@ import {ITERATION_MODES, MANUAL_ITERATIONS, iterationParameter, validManualItera
 const COPY = {
   en: {
     menu: 'Mandelbrot menu', save: 'Save image', preparing: 'Preparing PNG…', calculating: 'Calculating…',
+    video: 'Zoom video', videoHint: 'MP4', videoZoom: 'Zoom in first',
     copy: 'Copy URL', copied: 'Copied', copyFailed: "Couldn't copy", fullscreen: 'Full screen',
     exitFullscreen: 'Exit full screen', overview: 'Show location', coordinates: 'Enter coordinates', close: 'Close', percent: '%',
     x: 'Centre x', y: 'Centre y', zoom: 'Zoom (power of 2)', paste: 'Paste a URL or image metadata',
@@ -25,6 +26,7 @@ const COPY = {
   },
   de: {
     menu: 'Mandelbrot-Menü', save: 'Bild speichern', preparing: 'PNG wird vorbereitet…', calculating: 'Wird berechnet…',
+    video: 'Zoomfahrt als Video', videoHint: 'MP4', videoZoom: 'Erst hineinzoomen',
     copy: 'URL kopieren', copied: 'Kopiert', copyFailed: 'Kopieren fehlgeschlagen', fullscreen: 'Vollbild',
     exitFullscreen: 'Vollbild beenden', overview: 'Ausschnitt zeigen', coordinates: 'Koordinaten eingeben', close: 'Schließen', percent: '\u00a0%',
     x: 'Mittelpunkt x', y: 'Mittelpunkt y', zoom: 'Zoom (Zweierpotenz)', paste: 'URL oder Bild-Metadaten einfügen',
@@ -123,6 +125,7 @@ export function viewInput({x, y, zoom, iterationMode = 'standard', iterations}, 
 
 const ICONS = {
   save: 'M12 4v11m0 0l-4-4m4 4l4-4M5 19h14',
+  video: 'M4 7a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1zM16 10.5l4-2.5v8l-4-2.5',
   copy: 'M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1',
   fullscreen: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5',
   overview: 'M5 4h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM14.5 9a1 1 0 1 0 0 2a1 1 0 0 0 0-2z',
@@ -297,6 +300,7 @@ export function createMenu(api) {
     dialog.setAttribute('lang', api.language); dialog.setAttribute('aria-label', text.menu);
     actions = documentRef.createElement('div'); actions.className = 'mm-actions';
     item('save', text.save, save);
+    item('video', text.video, () => { close(); api.exportVideo?.(); });
     item('copy', text.copy, copyURL);
     item('fullscreen', text.fullscreen, () => { api.toggleFullscreen(); close(); });
     item('overview', text.overview, () => { close(); api.showOverview(); });
@@ -346,6 +350,11 @@ export function createMenu(api) {
     const sampled = current.iterationMode === 'sampled' ? api.iterationStatus?.()?.sampled : null;
     items.coordinates.hint.textContent = current.iterationMode === 'manual' ? `${text.manual} · ${format(current.manualIterations)}`
       : current.iterationMode === 'sampled' ? (sampled ? `${text.sampled} · ${format(sampled.iterations)}` : text.sampled) : '';
+    // A zoom video needs a zoom; at the start view there is nothing to show.
+    items.video.button.hidden = !api.videoAvailable?.();
+    const zoomed = Number(current.zoom) > 0;
+    items.video.button.disabled = !zoomed;
+    items.video.hint.textContent = zoomed ? text.videoHint : text.videoZoom;
     items.fullscreen.button.hidden = !api.fullscreenAvailable();
     items.fullscreen.caption.textContent = api.fullscreenActive() ? text.exitFullscreen : text.fullscreen;
   }
