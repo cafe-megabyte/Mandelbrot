@@ -73,6 +73,20 @@ Updated 15 November 2026. Keep this file brief; generated reports belong in
   pages throttle timers to one per second (later one per minute).
 - Measured (6 cores, 1080p, sharp): zoom 14 at 720p in 3 s; zoom 42 portrait
   1080p in 2:16 (43 keyframes, 1306 frames, 109 MB).
+- Default 60 fps (30 Nov).
+- Large videos on iPhone (30 Nov): the whole H.264 stream used to sit in memory
+  and `new File([header, ...chunks])` copied it again (WebKit's BlobBuilder
+  joins buffers into one growing vector), so a ~1 GB video needed 2-3 GB at the
+  end; iOS ends the WebContent process and Safari reloads the page (dialog
+  "closes", nothing saved). Now samples go in 4 MB batches to a worker that
+  writes them with a sync access handle to OPFS (`zoom-video/`); the File is
+  [header, OPFS file]. Fallback: 4 MB Blobs. A Web Lock per file marks it in
+  use; other files are removed at the next video and 3 s after page load.
+- WebKit's share sheet (`navigator.share`) reads every file completely into
+  memory, so above `SHARE_LIMIT` (500 MB) touch devices download the file
+  (Files app) instead and the setup dialog warns. A page cannot read the
+  device's memory limit (no `deviceMemory`/`performance.memory` in Safari);
+  the size estimate is bitrate x duration (VideoToolbox keeps to it).
 
 ## Iteration limit modes (15 Nov)
 

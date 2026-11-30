@@ -36,7 +36,12 @@ const COPY = {
     reference: '{p}% · keyframe {i} of {n} · reference orbit', frames: 'Video: {f} of {t} frames · {e}',
     keepOpen: 'Keep this page open until the video is finished.',
     done: 'Video ready', doneDetail: '{w} × {h} · {d} · {b} · calculated in {e}',
-    failed: "The video couldn't be created", memory: 'Not enough memory for this resolution. Try a smaller one.'
+    failed: "The video couldn't be created", memory: 'Not enough memory for this resolution. Try a smaller one.',
+    size: 'about {b}', framesSize: 'Video: {f} of {t} frames · {b} · {e}',
+    large: 'About {b}: too large for a phone or tablet to save to Photos – the share sheet needs the whole video in memory, and when that runs out the page just reloads. It will be downloaded to the Files app instead. 30 fps, a lower resolution or a faster speed make it smaller.',
+    noDisk: 'This browser cannot write the video to temporary storage, so it is kept in memory while it is created. On a phone or tablet the page may reload before it is finished.',
+    downloadHint: 'Too large for the share sheet: the video is downloaded to the Files app (Downloads). From there it can be saved to Photos.',
+    quota: 'Not enough free storage for the video.'
   },
   de: {
     title: 'Zoomfahrt als Video', intro: 'Eine Zoomfahrt vom Startbild bis zum aktuellen Ausschnitt, als MP4-Video.',
@@ -51,7 +56,12 @@ const COPY = {
     reference: '{p} % · Schlüsselbild {i} von {n} · Referenzorbit', frames: 'Video: {f} von {t} Bildern · {e}',
     keepOpen: 'Diese Seite bitte geöffnet lassen, bis das Video fertig ist.',
     done: 'Video fertig', doneDetail: '{w} × {h} · {d} · {b} · berechnet in {e}',
-    failed: 'Das Video konnte nicht erstellt werden', memory: 'Nicht genug Speicher für diese Auflösung. Bitte eine kleinere wählen.'
+    failed: 'Das Video konnte nicht erstellt werden', memory: 'Nicht genug Speicher für diese Auflösung. Bitte eine kleinere wählen.',
+    size: 'ca. {b}', framesSize: 'Video: {f} von {t} Bildern · {b} · {e}',
+    large: 'Ca. {b} – zu groß, um es auf Smartphone oder Tablet in Fotos zu sichern: Das Teilen-Menü braucht das ganze Video im Arbeitsspeicher, und reicht der nicht, lädt die Seite einfach neu. Es wird deshalb in die Dateien-App geladen. Kleiner wird es mit 30 fps, geringerer Auflösung oder schnellerem Tempo.',
+    noDisk: 'Dieser Browser kann das Video nicht in einen Zwischenspeicher schreiben, es bleibt beim Erstellen im Arbeitsspeicher. Auf Smartphone oder Tablet kann die Seite deshalb vorher neu laden.',
+    downloadHint: 'Zu groß für das Teilen-Menü: Das Video wird in die Dateien-App geladen (Downloads). Von dort lässt es sich in Fotos sichern.',
+    quota: 'Nicht genug freier Speicherplatz für das Video.'
   }
 };
 
@@ -75,6 +85,8 @@ dialog.mandelbrot-video,dialog.mandelbrot-video *{touch-action:pan-y;overscroll-
 .mandelbrot-video .mv-hint{margin-top:4px;font-size:12px;color:rgba(244,247,255,.6)}
 .mandelbrot-video .mv-summary{margin-top:14px;font-size:13px;color:rgba(244,247,255,.85);font-variant-numeric:tabular-nums}
 .mandelbrot-video .mv-error{margin-top:8px;font-size:13px;color:#ff9c9c}
+.mandelbrot-video .mv-warning{margin-top:10px;padding:8px 10px;border-radius:8px;background:rgba(255,196,90,.12);
+  border:1px solid rgba(255,196,90,.45);font-size:13px;color:#ffd890}
 .mandelbrot-video .mv-status{margin-top:10px;font-size:13px;font-variant-numeric:tabular-nums}
 .mandelbrot-video .mv-bar{height:6px;margin:10px 0;border-radius:3px;background:#3b414c;overflow:hidden}
 .mandelbrot-video .mv-fill{height:100%;background:#b4ffff;transform-origin:left;transform:scaleX(0)}
@@ -322,13 +334,157 @@ function drawKeyframe(context, rendered, place, width, height) {
   }
 }
 
+// Where the encoded samples go while a video is made. iOS ends (and Safari
+// reloads) a page whose process outgrows its memory limit, and joining a
+// long video held in memory into one File needed two to three times its size.
+// So the samples are written to the origin-private file system when the
+// browser allows it; the finished File then refers to that file on disk.
+// Otherwise they are packed into Blobs as they arrive.
+const STORE_DIRECTORY = 'zoom-video', STORE_LOCK = 'mandelbrot-zoom-video-', STORE_BATCH = 4 << 20, STORE_BACKLOG = 32 << 20;
+const STORE_WORKER = `
+let handle = null, at = 0, chain = Promise.resolve();
+async function run(data) {
+  if (data.type === 'open') {
+    const root = await navigator.storage.getDirectory();
+    const directory = await root.getDirectoryHandle(data.directory, {create: true});
+    handle = await (await directory.getFileHandle(data.name, {create: true})).createSyncAccessHandle();
+    await handle.truncate(0);
+  } else if (data.type === 'write') {
+    for (const part of data.parts) for (let offset = 0; offset < part.byteLength;) {
+      let written = handle.write(part.subarray(offset), {at});
+      if (written && typeof written.then === 'function') written = await written;
+      if (!(written > 0)) throw new Error('Disk write failed');
+      offset += written; at += written;
+    }
+  } else if (data.type === 'close') { await handle.flush(); await handle.close(); handle = null; }
+}
+onmessage = ({data}) => {
+  chain = chain.then(() => run(data)).then(() => postMessage({id: data.id, size: at}),
+    error => postMessage({id: data.id, error: String(error && error.message || error), quota: !!error && error.name === 'QuotaExceededError'}));
+};`;
+
+async function storeDirectory(windowRef, create) {
+  const root = await windowRef.navigator.storage.getDirectory();
+  return root.getDirectoryHandle(STORE_DIRECTORY, {create});
+}
+// Removes the files of earlier videos whose page no longer holds their lock
+// (closed, reloaded or ended by the system).
+export async function removeStaleVideos(windowRef, keep = null) {
+  try {
+    if (!windowRef.navigator?.storage?.getDirectory) return;
+    const directory = await storeDirectory(windowRef, false);
+    const held = new Set(((await windowRef.navigator.locks?.query?.())?.held || []).map(lock => lock.name));
+    const names = [];
+    for await (const name of directory.keys()) names.push(name);
+    for (const name of names) if (name !== keep && !held.has(STORE_LOCK + name)) await directory.removeEntry(name).catch(() => {});
+  } catch {}
+}
+
+function memoryStore() {
+  const blobs = [];
+  let batch = [], batchBytes = 0, size = 0;
+  function pack() { if (batch.length) blobs.push(new Blob(batch)); batch = []; batchBytes = 0; }
+  return {
+    disk: false, error: null, get size() { return size; },
+    async write(data) { batch.push(data); batchBytes += data.length; size += data.length; if (batchBytes >= STORE_BATCH) pack(); },
+    async finish() { pack(); return new Blob(blobs); },
+    discard() { blobs.length = 0; batch = []; }
+  };
+}
+
+async function diskStore(windowRef) {
+  const nav = windowRef.navigator;
+  if (!nav?.storage?.getDirectory || typeof windowRef.Worker !== 'function') return null;
+  const name = `video-${Date.now()}-${Math.random().toString(36).slice(2, 10)}.h264`;
+  let release = null, worker = null, workerUrl = null, serial = 0, batch = [], batchBytes = 0, size = 0, backlog = 0;
+  const waiting = new Map(), drained = [];
+  const store = {disk: true, error: null, get size() { return size; }};
+  function request(message, transfer = []) {
+    const id = ++serial;
+    return new Promise((resolve, reject) => { waiting.set(id, {resolve, reject}); worker.postMessage({...message, id}, transfer); });
+  }
+  function discard() {
+    worker?.terminate(); worker = null;
+    if (workerUrl) URL.revokeObjectURL(workerUrl); workerUrl = null;
+    for (const {reject} of waiting.values()) reject(new Error('Cancelled'));
+    waiting.clear();
+    storeDirectory(windowRef, false).then(directory => directory.removeEntry(name)).catch(() => {}).finally(() => { release?.(); release = null; });
+  }
+  try {
+    // The lock tells other pages that this file is still in use.
+    if (nav.locks?.request) await new Promise((resolve, reject) => {
+      nav.locks.request(STORE_LOCK + name, () => { resolve(); return new Promise(done => { release = done; }); }).catch(reject);
+    });
+    await removeStaleVideos(windowRef, name);
+    workerUrl = URL.createObjectURL(new Blob([STORE_WORKER], {type: 'text/javascript'}));
+    worker = new Worker(workerUrl);
+    worker.onmessage = ({data}) => {
+      const entry = waiting.get(data.id);
+      if (!entry) return;
+      waiting.delete(data.id);
+      if (data.error) entry.reject(Object.assign(new Error(data.error), {quota: data.quota}));
+      else entry.resolve(data);
+    };
+    worker.onerror = event => { event.preventDefault?.(); store.error = new Error(event.message || 'Storage worker failed'); };
+    await request({type: 'open', directory: STORE_DIRECTORY, name});
+  } catch (error) { discard(); return null; }
+  function flushBatch() {
+    if (!batch.length) return;
+    const parts = batch, bytes = batchBytes;
+    batch = []; batchBytes = 0; backlog += bytes;
+    request({type: 'write', parts}, parts.map(part => part.buffer)).then(() => {
+      backlog -= bytes;
+      while (drained.length && backlog < STORE_BACKLOG) drained.shift()();
+    }, error => { store.error ||= error; while (drained.length) drained.shift()(); });
+  }
+  return Object.assign(store, {
+    async write(data) {
+      if (store.error) throw store.error;
+      batch.push(data); batchBytes += data.length; size += data.length;
+      if (batchBytes >= STORE_BATCH) flushBatch();
+      // A slow disk must not pile the video up in memory after all.
+      while (backlog >= STORE_BACKLOG && !store.error) await new Promise(resolve => drained.push(resolve));
+      if (store.error) throw store.error;
+    },
+    async finish() {
+      flushBatch();
+      const closed = await request({type: 'close'});
+      if (store.error) throw store.error;
+      worker.terminate(); worker = null; URL.revokeObjectURL(workerUrl); workerUrl = null;
+      const file = await (await (await storeDirectory(windowRef, false)).getFileHandle(name)).getFile();
+      if (closed.size !== size || file.size !== size) throw new Error('The video file on disk is incomplete');
+      return file;
+    },
+    discard
+  });
+}
+
+export async function createSampleStore(windowRef) {
+  return await diskStore(windowRef).catch(() => null) || memoryStore();
+}
+
+// Expected file size: the encoder keeps close to the requested bit rate
+// (VideoToolbox) or stays below it.
+export function estimatedVideoBytes(plan, config) {
+  const bitrate = config?.bitrate || encoderConfigs(plan.width, plan.height, plan.fps)[0].bitrate;
+  return Math.round(bitrate * plan.duration / 8);
+}
+// Phones and tablets: the share sheet (Save to Photos) reads the whole video
+// into memory in WebKit, so above this size the video is downloaded instead
+// (Files app). The device's memory limit cannot be read by a web page.
+export const SHARE_LIMIT = 500 * 1048576;
+
 export function createVideoExport(api) {
   const documentRef = api.document || document, windowRef = api.window || window;
   const text = COPY[api.language] || COPY.en, locale = api.language === 'de' ? 'de-DE' : 'en-US';
   const number = new Intl.NumberFormat(locale);
   const fill = (template, values) => template.replace(/\{(\w+)\}/g, (_, key) => values[key]);
-  let style, dialog, elements = {}, buttons = {}, settings = {resolution: '1080p', speed: 'normal', fps: 30, quality: 'high'};
+  let style, dialog, elements = {}, buttons = {}, settings = {resolution: '1080p', speed: 'normal', fps: 60, quality: 'high'};
   let run = null, result = null, target = null, checkToken = 0, disposed = false;
+  // Files of videos from pages that were closed or ended by the system.
+  const cleanup = windowRef.setTimeout?.(() => removeStaleVideos(windowRef), 3000);
+  // Phones and tablets: the share sheet, and a tighter memory limit.
+  const handheld = () => !!windowRef.matchMedia?.('(pointer: coarse)').matches;
 
   function clock(seconds) {
     seconds = Math.max(0, Math.round(seconds));
@@ -338,7 +494,10 @@ export function createVideoExport(api) {
   function duration(seconds) {
     return seconds < 60 ? `${new Intl.NumberFormat(locale, {maximumFractionDigits: 1}).format(seconds)} s` : clock(seconds);
   }
-  function megabytes(bytes) { return `${new Intl.NumberFormat(locale, {maximumFractionDigits: 1}).format(bytes / 1048576)} MB`; }
+  function megabytes(bytes) {
+    const gigabytes = bytes >= 1073741824, digits = new Intl.NumberFormat(locale, {maximumFractionDigits: gigabytes ? 2 : 1});
+    return gigabytes ? `${digits.format(bytes / 1073741824)} GB` : `${digits.format(bytes / 1048576)} MB`;
+  }
 
   function element(tag, className, parent, content) {
     const node = documentRef.createElement(tag);
@@ -371,6 +530,7 @@ export function createVideoExport(api) {
     segments(elements.setup, 'quality', text.quality, QUALITIES.map(entry => [entry.name, text[entry.name === 'fast' ? 'quick' : entry.name]]));
     elements.qualityHint = element('p', 'mv-hint', elements.setup);
     elements.summary = element('p', 'mv-summary', elements.setup);
+    elements.warning = element('p', 'mv-warning', elements.setup);
     elements.support = element('p', 'mv-error', elements.setup);
     elements.progress = element('div', '', body);
     elements.keyframes = element('p', 'mv-status', elements.progress);
@@ -380,6 +540,7 @@ export function createVideoExport(api) {
     elements.frames = element('p', 'mv-status', elements.progress);
     element('p', 'mv-note', elements.progress, text.keepOpen);
     elements.done = element('p', 'mv-summary', body);
+    elements.doneHint = element('p', 'mv-note', body);
     elements.error = element('p', 'mv-error', body);
     const row = element('div', 'mv-buttons', body);
     buttons.cancel = element('button', '', row, text.cancel); buttons.cancel.type = 'button';
@@ -410,7 +571,7 @@ export function createVideoExport(api) {
   }
   function show(state) {
     elements.setup.hidden = state !== 'setup'; elements.progress.hidden = state !== 'running';
-    elements.done.hidden = state !== 'done'; elements.error.hidden = state !== 'failed';
+    elements.done.hidden = elements.doneHint.hidden = state !== 'done'; elements.error.hidden = state !== 'failed';
     buttons.create.hidden = state !== 'setup'; buttons.save.hidden = state !== 'done';
     buttons.cancel.textContent = state === 'setup' || state === 'running' ? text.cancel : text.close;
     elements.title.textContent = state === 'running' ? text.running : state === 'done' ? text.done
@@ -423,14 +584,22 @@ export function createVideoExport(api) {
     elements.speedHint.textContent = fill(text.speedHint, {s: new Intl.NumberFormat(locale).format(speed.seconds)});
     elements.qualityHint.textContent = settings.quality === 'fast' ? text.qualityFast : text.qualityHigh;
     const current = plan(), last = current.keyframes.at(-1);
-    elements.summary.textContent = fill(text.summary, {d: duration(current.duration), f: number.format(current.frameCount),
+    const summary = fill(text.summary, {d: duration(current.duration), f: number.format(current.frameCount),
       k: number.format(current.keyframes.length), w: number.format(last.width), h: number.format(last.height)});
+    function estimate(config) {
+      const bytes = estimatedVideoBytes(current, config);
+      elements.summary.textContent = `${summary} · ${fill(text.size, {b: megabytes(bytes)})}`;
+      elements.warning.textContent = handheld() && bytes > SHARE_LIMIT ? fill(text.large, {b: megabytes(bytes)}) : '';
+      elements.warning.hidden = !elements.warning.textContent;
+    }
+    estimate(null);
     const token = ++checkToken;
     buttons.create.disabled = true; elements.support.textContent = '';
     supportedConfig(windowRef, current.width, current.height, current.fps).then(config => {
       if (token !== checkToken || disposed) return;
       buttons.create.disabled = !config; buttons.create._config = config;
       elements.support.textContent = config ? '' : text.unsupported;
+      if (config) estimate(config);
     });
   }
   function open() {
@@ -438,13 +607,17 @@ export function createVideoExport(api) {
     if (!dialog) build();
     if (!run) {
       target = api.target();
-      if (result) { URL.revokeObjectURL?.(result.url); result = null; }
+      discardResult();
       show('setup'); refresh();
     }
     dialog.showModal();
     (run ? buttons.cancel : buttons.create.disabled ? buttons.cancel : buttons.create).focus();
   }
   function close() { if (dialog?.open) dialog.close(); }
+  function discardResult() {
+    if (!result) return;
+    URL.revokeObjectURL?.(result.url); result.store?.discard(); result = null;
+  }
 
   function status({keyframe, keyframes, phase, fraction, frames, frameCount}) {
     if (!run) return;
@@ -455,7 +628,7 @@ export function createVideoExport(api) {
       const part = Math.min(1, (done + (phase === 'tiles' ? (fraction || 0) * (weights[keyframe] || 0) : 0)) / run.totalWeight);
       run.keyframes = {i: Math.min(keyframe + 1, keyframes), n: keyframes, phase, part: Math.max(run.keyframes?.part || 0, part)};
     }
-    if (frames !== undefined) run.frames = {frames, frameCount};
+    if (frames !== undefined) run.frames = {frames, frameCount, bytes: run.store?.size || 0};
     // One percentage for the whole video: keyframes are nearly all of the
     // work, encoding the frames the small rest. It never moves backwards.
     if (run.keyframes) {
@@ -466,8 +639,8 @@ export function createVideoExport(api) {
       elements.fill.style.transform = `scaleX(${overall})`;
       elements.bar.setAttribute('aria-valuenow', String(Math.floor(100 * overall)));
     }
-    if (run.frames) elements.frames.textContent = fill(text.frames, {f: number.format(run.frames.frames),
-      t: number.format(run.frames.frameCount), e: clock((performance.now() - run.started) / 1000)});
+    if (run.frames) elements.frames.textContent = fill(run.frames.bytes ? text.framesSize : text.frames, {f: number.format(run.frames.frames),
+      t: number.format(run.frames.frameCount), b: megabytes(run.frames.bytes), e: clock((performance.now() - run.started) / 1000)});
   }
 
   async function create() {
@@ -478,7 +651,7 @@ export function createVideoExport(api) {
       const hole = keyframe.hole ? (keyframe.hole.x1 - keyframe.hole.x0) * (keyframe.hole.y1 - keyframe.hole.y0) : 0;
       return (keyframe.width * keyframe.height - hole) * standardIterations(keyframe.zoom, keyframe.width, keyframe.height);
     });
-    run = {cancelled: false, started: performance.now(), renderer: null, encoder: null, frames: null, wakeLock: null,
+    run = {cancelled: false, started: performance.now(), renderer: null, encoder: null, store: null, frames: null, wakeLock: null,
       weights, totalWeight: weights.reduce((sum, value) => sum + value, 0)};
     const job = run;
     show('running'); buttons.cancel.focus();
@@ -488,16 +661,20 @@ export function createVideoExport(api) {
     try {
       const output = await encode(job, current, config);
       if (job.cancelled) return;
-      result = output;
+      result = output; job.store = null;
       elements.done.textContent = fill(text.doneDetail, {w: number.format(current.width), h: number.format(current.height),
         d: duration(current.duration), b: megabytes(output.file.size), e: clock((performance.now() - job.started) / 1000)});
+      elements.doneHint.textContent = handheld() && output.file.size > SHARE_LIMIT ? text.downloadHint
+        : handheld() && !output.store.disk && output.file.size > SHARE_LIMIT / 2 ? text.noDisk : '';
       show('done'); buttons.save.focus();
     } catch (error) {
       if (job.cancelled) return;
       console.error('Mandelbrot video:', error);
-      elements.error.textContent = error?.memory || /memory|allocation/i.test(error?.message || '') ? text.memory : String(error?.message || error);
+      elements.error.textContent = error?.quota ? text.quota
+        : error?.memory || /memory|allocation/i.test(error?.message || '') ? text.memory : String(error?.message || error);
       show('failed');
     } finally {
+      job.store?.discard();
       windowRef.clearInterval(ticker);
       job.renderer?.dispose(); try { if (job.encoder?.state !== 'closed') job.encoder?.close(); } catch {}
       job.wakeLock?.release?.().catch?.(() => {});
@@ -508,6 +685,7 @@ export function createVideoExport(api) {
     if (!run) return;
     const job = run; run = null; job.cancelled = true;
     job.renderer?.dispose(); try { job.encoder?.close(); } catch {}
+    job.store?.discard(); job.store = null;
     if (dialog?.open) { show('setup'); refresh(); }
   }
 
@@ -530,8 +708,11 @@ export function createVideoExport(api) {
       });
       return pending[index];
     }
-    const chunks = [];
-    let description = null, encoderError = null;
+    const store = job.store = await createSampleStore(windowRef);
+    if (job.cancelled) throw new Error('Cancelled');
+    // Only the sample sizes and times stay here; the bytes go to the store.
+    const samples = [];
+    let description = null, encoderError = null, writes = Promise.resolve();
     const encoder = job.encoder = new windowRef.VideoEncoder({
       output: (chunk, metadata) => {
         if (metadata?.decoderConfig?.description) {
@@ -540,7 +721,8 @@ export function createVideoExport(api) {
             : new Uint8Array(source.buffer.slice(source.byteOffset, source.byteOffset + source.byteLength));
         }
         const data = new Uint8Array(chunk.byteLength); chunk.copyTo(data);
-        chunks.push({data, size: data.length, timestamp: chunk.timestamp, key: chunk.type === 'key'});
+        samples.push({size: data.length, timestamp: chunk.timestamp, key: chunk.type === 'key'});
+        writes = writes.then(() => store.write(data)).catch(error => { encoderError ||= error; });
       },
       error: error => { encoderError = error; }
     });
@@ -579,8 +761,11 @@ export function createVideoExport(api) {
         // Keep the encoder queue short; this also lets worker messages through.
         await yieldTask();
         while (encoder.encodeQueueSize > 3 && !job.cancelled && !encoderError) await dequeued();
+        // ...and the storage backlog.
+        await writes;
       }
       await encoder.flush();
+      await writes;
     } finally {
       channel.port1.close(); canvas.width = 0;
       for (const layer of rendered) if (layer) renderer.release(layer.surfaces);
@@ -599,17 +784,19 @@ export function createVideoExport(api) {
     Object.assign(metadata, {video_start_x: String(VIDEO_START.real), video_start_y: String(VIDEO_START.imag),
       video_start_zoom: '0', video_fps: current.fps, video_frames: current.frameCount, video_keyframes: current.keyframes.length});
     const header = mp4Header({width: current.width, height: current.height, fps: current.fps, avcC: description,
-      samples: chunks, title: 'Mandelbrot', comment: JSON.stringify(metadata)});
+      samples, title: 'Mandelbrot', comment: JSON.stringify(metadata)});
     const name = `mandelbrot-zoom-${current.width}x${current.height}.mp4`;
-    const file = new File([header, ...chunks.map(chunk => chunk.data)], name, {type: 'video/mp4'});
-    return {file, url: URL.createObjectURL(file)};
+    // A File of a Blob refers to its bytes; nothing large is copied here.
+    const file = new File([header, await store.finish()], name, {type: 'video/mp4'});
+    return {file, store, url: URL.createObjectURL(file)};
   }
 
   async function save() {
     if (!result) return;
     const {file} = result, nav = api.navigator;
-    // Phones and tablets save videos to their library through the share sheet.
-    if (windowRef.matchMedia?.('(pointer: coarse)').matches && nav?.canShare?.({files: [file]})) {
+    // Phones and tablets save videos to their library through the share sheet,
+    // unless the video is too large for it (see SHARE_LIMIT).
+    if (handheld() && file.size <= SHARE_LIMIT && nav?.canShare?.({files: [file]})) {
       try { await nav.share({files: [file]}); return; }
       catch (error) { if (error?.name === 'AbortError') return; }
     }
@@ -623,8 +810,8 @@ export function createVideoExport(api) {
     available: () => videoSupported(windowRef),
     dispose() {
       if (disposed) return;
-      stop(); close(); disposed = true;
-      if (result) URL.revokeObjectURL(result.url);
+      stop(); close(); disposed = true; windowRef.clearTimeout?.(cleanup);
+      discardResult();
       dialog?.remove(); style?.remove(); dialog = style = null; result = null;
     }
   };
