@@ -7,6 +7,7 @@ import {createTileQueue} from './tile-queue.js';
 import {createPngMetadata} from './png-metadata.js';
 import {VIDEO_START, avcLevel, insideHole, videoPlan} from './video-plan.js';
 import {mp4Header} from './mp4-muxer.js';
+import {usesRaw} from './colouring.js';
 
 const TILE_BYTES = 256 * 64 * 4, SURFACE_SIZE = 1024;
 // Neighbouring surfaces overlap by up to APRON pixels when drawn, so scaled
@@ -132,7 +133,7 @@ export function keyframeView(target, keyframe) {
   let real = BigInt(target.real), imag = BigInt(target.imag);
   if (shift > 0n) { real >>= shift; imag >>= shift; } else { real <<= -shift; imag <<= -shift; }
   return createView({bits, real: real.toString(), imag: imag.toString(), zoom: keyframe.zoom, revision: 0,
-    iterationMode: target.iterationMode, manualIterations: target.manualIterations})
+    iterationMode: target.iterationMode, manualIterations: target.manualIterations, colouring: target.colouring})
     .snapshot(keyframe.width, keyframe.height, keyframe.width, keyframe.height);
 }
 
@@ -142,7 +143,10 @@ function createKeyframeRenderer(api) {
   const slots = [];
   let job = null, generation = 0, referenceWorker = null, referenceIterations = 0, warm = false, disposed = false;
 
-  function startWorkers() {
+  // Binary decomposition and distance need the raw WASM module (see app.js).
+  let rawModule = null;
+  async function startWorkers(colouring) {
+    if (usesRaw(colouring)) rawModule = await api.rawModule();
     return Promise.all(Array.from({length: Math.max(1, api.workers || 1)}, () => new Promise((resolve, reject) => {
       const worker = new Worker(new URL(`./engine-worker.js?video=${++videoWorkerSerial}`, import.meta.url), {type: 'module'});
       const slot = {worker, ready: false, busy: false, task: null, buffer: new ArrayBuffer(TILE_BYTES)};
@@ -154,7 +158,7 @@ function createKeyframeRenderer(api) {
       };
       worker.onerror = event => { const error = new Error(event.message || 'Render worker failed');
         if (!slot.ready) reject(error); else fail(error); };
-      worker.postMessage({type: 'init', module: api.module, engineOptions: api.engineOptions});
+      worker.postMessage({type: 'init', module: api.module, rawModule: rawModule, engineOptions: api.engineOptions});
     })));
   }
   function fail(error) {
@@ -495,7 +499,9 @@ export function createVideoExport(api) {
     return seconds < 60 ? `${new Intl.NumberFormat(locale, {maximumFractionDigits: 1}).format(seconds)} s` : clock(seconds);
   }
   function megabytes(bytes) {
-    const gigabytes = bytes >= 1073741824, digits = new Intl.NumberFormat(locale, {maximumFractionDigits: gigabytes ? 2 : 1});
+    // Fixed decimals (also "12,0 MB"), so the live counter keeps its width and does not flicker.
+    const gigabytes = bytes >= 1073741824, places = gigabytes ? 2 : 1;
+    const digits = new Intl.NumberFormat(locale, {minimumFractionDigits: places, maximumFractionDigits: places});
     return gigabytes ? `${digits.format(bytes / 1073741824)} GB` : `${digits.format(bytes / 1048576)} MB`;
   }
 
@@ -691,7 +697,7 @@ export function createVideoExport(api) {
 
   async function encode(job, current, config) {
     const renderer = job.renderer = createKeyframeRenderer({...api, document: documentRef});
-    await renderer.start();
+    await renderer.start(target.colouring);
     const rendered = [], pending = [];
     let chain = Promise.resolve();
     // Keyframes are calculated in order, one ahead of the frames being encoded.
@@ -776,7 +782,7 @@ export function createVideoExport(api) {
     // The same JSON as in exported PNGs, for the last frame on the video
     // raster (its limit is the last keyframe's), plus the video's own fields.
     const last = createView({bits: target.bits, real: target.real, imag: target.imag, zoom: target.zoom, revision: 0,
-      iterationMode: target.iterationMode, manualIterations: target.manualIterations})
+      iterationMode: target.iterationMode, manualIterations: target.manualIterations, colouring: target.colouring})
       .snapshot(current.width, current.height, current.width, current.height);
     const metadata = createPngMetadata({view: {...last, iterations: job.finalIterations ?? last.iterations},
       width: current.width, height: current.height});

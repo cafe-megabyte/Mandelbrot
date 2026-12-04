@@ -1,3 +1,5 @@
+import {usesRaw} from './colouring.js';
+
 export function previewGPUFits(view,width,height) {
   const spacing = view.mantissa * 2 ** view.exponent;
   if (!(spacing > 0) || !Number.isFinite(spacing)) return false;
@@ -12,12 +14,14 @@ export function previewGPUFits(view,width,height) {
 
 let previewWorkerSerial = 0;
 
-export function createPreviewRenderer({module,engineOptions,snapshot,show,gpu=true,
+// rawModule: returns the raw WASM module once the app has loaded it (needed by
+// the WASM preview of the binary and distance colourings; see colouring.js).
+export function createPreviewRenderer({module,rawModule,engineOptions,snapshot,show,gpu=true,
   now=()=>performance.now(),setTimer=setTimeout,clearTimer=clearTimeout}) {
   let worker, ready=false, supported, busy, latest, timer=0, deadline=0, disposed=false;
   let sequence=0, last=-Infinity, resolution=160, moving=false, initializationTimer=0;
   let shownJob, targetRevision;
-  let gpuAttempted=false;
+  let gpuAttempted=false, rawSent=null;
   function initialize() {
     if (worker || disposed) return;
     let target;
@@ -80,6 +84,12 @@ export function createPreviewRenderer({module,engineOptions,snapshot,show,gpu=tr
     latest=null;
     job.backend=supported && previewGPUFits(job.view,job.width,job.height)?'webgpu':'wasm';
     if (job.backend==='wasm' && !moving) return;
+    if (job.backend==='wasm' && usesRaw(job.view.colouring)) {
+      // Until the app has the raw module there is no WASM preview.
+      const raw=rawModule?.();
+      if (!raw) return;
+      if (rawSent!==worker) { worker.postMessage({type:'raw-module',module:raw}); rawSent=worker; }
+    }
     busy=job; last=now();
     if (job.backend==='wasm') deadline=setTimer(()=>{
       deadline=0; if (busy!==job) return;

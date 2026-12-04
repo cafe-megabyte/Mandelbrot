@@ -42,6 +42,13 @@ assert(simple.center_x==='-0.75'&&simple.center_y==='0.03125'&&simple.zoom_expon
 assert(2**Number(simple.zoom_exponent)===32,'Zoom must be an exponent');checkExif(simple);
 // The limit used is always recorded; the mode tells whether it was chosen.
 assert(simple.iterations===512&&simple.iteration_mode==='standard','Standard iteration limit');
+// The colouring is always recorded, the default included.
+assert(simple.coloring==='smooth' && createXmp(simple).includes('<mb:Coloring>smooth</mb:Coloring>'),'Default colouring recorded');
+for(const colouring of ['binary','distance','bw']){
+  const metadata=createPngMetadata({...frame,view:{...frame.view,colouring}});
+  assert(metadata.coloring===colouring && createXmp(metadata).includes(`<mb:Coloring>${colouring}</mb:Coloring>`),`${colouring} recorded`);
+  checkExif(metadata);
+}
 for(const [mode,iterations] of [['sampled',12032],['manual',50000]]){
   const metadata=createPngMetadata({...frame,view:{...frame.view,iterations,iterationMode:mode}});
   assert(metadata.iterations===iterations&&metadata.iteration_mode===mode,`${mode} iteration limit`);

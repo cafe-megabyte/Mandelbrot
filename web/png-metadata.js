@@ -5,7 +5,7 @@ const XMP_FIELDS = {
   schema_version: 'SchemaVersion', fractal: 'Fractal', center_x: 'CenterX', center_y: 'CenterY',
   zoom_exponent: 'ZoomExponent', zoom_base: 'ZoomBase', width: 'Width', height: 'Height',
   imaginary_axis: 'ImaginaryAxis', pixel_mapping: 'PixelMapping', precision_bits: 'PrecisionBits',
-  iterations: 'Iterations', iteration_mode: 'IterationMode', pixel_step_mantissa: 'PixelStepMantissa', pixel_step_exponent: 'PixelStepExponent',
+  iterations: 'Iterations', iteration_mode: 'IterationMode', coloring: 'Coloring', pixel_step_mantissa: 'PixelStepMantissa', pixel_step_exponent: 'PixelStepExponent',
   color_space: 'ColorSpace', icc_profile: 'ICCProfile'
 };
 
@@ -18,6 +18,7 @@ export function createPngMetadata({view, width, height}) {
     zoom_exponent: String(view.zoom), zoom_base: 2, width, height,
     imaginary_axis: 'up', pixel_mapping: 'mandelbrot-view-v1',
     precision_bits: view.bits, iterations: view.iterations, iteration_mode: view.iterationMode || 'standard',
+    coloring: view.colouring || 'smooth',
     pixel_step_mantissa: String(view.mantissa), pixel_step_exponent: view.exponent,
     color_space: 'sRGB', icc_profile: 'sRGB IEC61966-2.1'
   };

@@ -11,9 +11,10 @@ class PreviewWorker {
   emit(data){this.onmessage({data});}
   terminate(){this.terminated=true;}
 }
-const {createPreviewRenderer,previewGPUFits}=new Function('Worker','URL',readText('web/preview.js')
-  .replace(/^export /gm,'').replace(/import\.meta/g,'({url:"https://test.invalid/"})')+
-  '\nreturn {createPreviewRenderer,previewGPUFits};')(PreviewWorker,class {});
+const {usesRaw}=new Function(readText('web/colouring.js').replace(/^export /gm,'')+'\nreturn {usesRaw};')();
+const {createPreviewRenderer,previewGPUFits}=new Function('Worker','URL','usesRaw',readText('web/preview.js')
+  .replace(/^import .*$/gm,'').replace(/^export /gm,'').replace(/import\.meta/g,'({url:"https://test.invalid/"})')+
+  '\nreturn {createPreviewRenderer,previewGPUFits};')(PreviewWorker,class {},usesRaw);
 const v=viewAPI.createView();
 const size=()=>({width:1000,height:500,cssWidth:1000,cssHeight:500,view:v.snapshot(1000,500)});
 const p=createPreviewRenderer({module:{},snapshot:(...args)=>v.snapshot(...args),show:data=>shown.push(data),
@@ -70,5 +71,21 @@ p.dispose();requirePreview(!tasks.size,'Disposed preview retained timers');
   w.emit({type:'ready',gpu:true});advance(34);
   requirePreview(w.jobs.at(-1).backend==='webgpu','Precision recovery did not use GPU');q.dispose();
 }
-report('Preview: f32 eligibility, bounded in-flight work, latest target, rate limit, GPU failure, WASM cancellation and bitmap cleanup passed.');
+// Deep binary/distance previews need the raw module: none until the app has
+// it, then the module is sent once per worker before the first such job.
+{
+  v.set({real:'-0.75',imag:'0',zoom:100,colouring:'distance'});let raw=null;const rawModule={raw:true};
+  const r=createPreviewRenderer({module:{},rawModule:()=>raw,snapshot:(...args)=>v.snapshot(...args),show(){},
+    now:()=>time,setTimer:schedule,clearTimer:id=>tasks.delete(id)});
+  r.request(size(),true);const w=workers.at(-1);w.emit({type:'ready',gpu:false});advance(34);
+  requirePreview(!w.jobs.length && !w.messages.some(m=>m.type==='raw-module'),'Raw preview ran before the raw module was loaded');
+  raw=rawModule;r.request(size(),true);advance(34);
+  requirePreview(w.jobs.length===1 && w.jobs[0].view.colouring==='distance' &&
+    w.messages.filter(m=>m.type==='raw-module').length===1 && w.messages.find(m=>m.type==='raw-module').module===rawModule &&
+    w.messages.findIndex(m=>m.type==='raw-module')<w.messages.findIndex(m=>m.type==='render'),'Raw module was not sent before the raw preview');
+  w.emit({type:'done',id:w.jobs[0].id});v.set({real:'-0.75',imag:'0',zoom:101,colouring:'binary'});r.request(size(),true);advance(34);
+  requirePreview(w.jobs.length===2 && w.messages.filter(m=>m.type==='raw-module').length===1,'Raw module was sent twice to one worker');
+  r.dispose();v.reset();
+}
+report('Preview: raw colouring module handoff, f32 eligibility, bounded in-flight work, latest target, rate limit, GPU failure, WASM cancellation and bitmap cleanup passed.');
 var testDone=true;

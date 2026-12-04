@@ -10,9 +10,10 @@ function runWorker(source, engine, options = {}) {
   class Channel {
     constructor() { this.port1 = {}; this.port2 = {postMessage: () => tasks.push(() => this.port1.onmessage())}; }
   }
-  const load = new Function('self', 'WebAssembly', 'writeCentre', 'performance', 'MessageChannel',
+  const load = new Function('self', 'WebAssembly', 'writeCentre', 'performance', 'MessageChannel', 'usesRaw', 'apronRegion', 'colourTile', 'blackWhite',
     readText(source).replace(/^import .*\n/gm, ''));
-  load(self, wasm, options.writeCentre || (() => {}), {now: () => ++tick}, Channel);
+  const colouring = new Function(readText('web/colouring.js').replace(/^export /gm, '') + '\nreturn {usesRaw, apronRegion, colourTile, blackWhite};')();
+  load(self, wasm, options.writeCentre || (() => {}), {now: () => ++tick}, Channel, colouring.usesRaw, colouring.apronRegion, colouring.colourTile, colouring.blackWhite);
   const send = data => self.onmessage({data});
   send({type: 'init', module: {}, engineOptions: 7});
   return {send, messages, tasks};

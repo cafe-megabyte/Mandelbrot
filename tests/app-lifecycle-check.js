@@ -3,7 +3,7 @@
 var testDone = false;
 const assertLifecycle = (condition, message) => { if (!condition) throw new Error(message); };
 async function lifecycleFixture({width = 33, height = 17, zoom = 400, preview = false, progressive = true, imag = '1',
-  compactTiles, engineOptions, minTilePixels, coldTiles, languages, language} = {}) {
+  colouring, compactTiles, engineOptions, minTilePixels, coldTiles, languages, language} = {}) {
   let time = 0, sequence = 0, navigate, resizeCallback;
   const timers = new Map(), workers = [], canvases = [], sentBuffers = new Set(), errors = [];
   const timer = (fn, delay = 0) => { const id = ++sequence; timers.set(id, {fn, at: time + delay}); return id; };
@@ -44,10 +44,10 @@ async function lifecycleFixture({width = 33, height = 17, zoom = 400, preview = 
     get clientWidth() { return width; }
     get clientHeight() { return height; }
     getContext() {
-      if (!this.context) this.context = {canvas: this, writes: 0, drawImage() {},getImageData(x,y,w,h){return {data:new Uint8ClampedArray(w*h*4)};}, transferFromImageBitmap(bitmap) {bitmap.close();}, putImageData: image => {
+      if (!this.context) this.context = {canvas: this, writes: 0, drawImage() {},getImageData(x,y,w,h){return {data:new Uint8ClampedArray(w*h*4)};}, transferFromImageBitmap(bitmap) {bitmap.close();}, putImageData: (image, x, y) => {
         assertLifecycle(!sentBuffers.has(image.data.buffer), 'Canvas used a buffer already transferred to a worker');
         assertLifecycle(this.width > 0, 'Canvas backing store was released before presentation');
-        ++this.context.writes;
+        ++this.context.writes; (this.puts ||= []).push({x, y, width: image.width, height: image.height});
       }};
       return this.context;
     }
@@ -109,7 +109,7 @@ async function lifecycleFixture({width = 33, height = 17, zoom = 400, preview = 
   const exportFrames = [];
   const globals = {
     document, window, location, history, console, navigator: {hardwareConcurrency: 2, languages, language}, devicePixelRatio: 1,
-    Worker, URL, ImageData: class { constructor(data) { this.data = data; } },
+    Worker, URL, ImageData: class { constructor(data, width, height) { this.data = data; this.width = width; this.height = height; } },
     CustomEvent: class { constructor(type, properties) { this.type = type; Object.assign(this, properties); } },
     ResizeObserver: class { constructor(callback){resizeCallback=callback;} observe() {} disconnect() {} },
     matchMedia: () => ({addEventListener() {}, removeEventListener() {}}),
@@ -128,11 +128,11 @@ async function lifecycleFixture({width = 33, height = 17, zoom = 400, preview = 
       assertLifecycle(isCurrent(frame), 'A stale frame was exported'); exportFrames.push(frame);
     }})
   };
-  const source = ['web/view.js', 'web/tile-queue.js', 'web/resize-scheduler.js', 'web/presentation.js', 'web/preview.js', 'web/app.js']
+  const source = ['web/view.js', 'web/colouring.js', 'web/tile-queue.js', 'web/resize-scheduler.js', 'web/presentation.js', 'web/preview.js', 'web/app.js']
     .map(path => readText(path).replace(/^import .*\n/gm, '').replace(/^export /gm, '')
       .replace(/import\.meta/g, '({url:"https://test.invalid/web/app.js"})')).join('\n');
   const library = new Function(...Object.keys(globals), source + '\nreturn {start,createView,useCompactTiles,minimumTilePixels};')(...Object.values(globals));
-  const view = library.createView(); view.set({real: '0', imag, zoom});
+  const view = library.createView(); view.set({real: '0', imag, zoom, colouring});
   root._mandelbrotView = view.snapshot(width, height);
   const started = library.start(root, {workers: 1, preview, progressive, compactTiles, engineOptions, minTilePixels, coldTiles, export: {enabled: false}});
   await advance(0);
@@ -470,6 +470,23 @@ async function lifecycleFixture({width = 33, height = 17, zoom = 400, preview = 
     f.active('reference')[0].reference(); f.complete(); f.app.dispose();
     assertLifecycle(!f.errors.length && !f.timers.size, 'Sampled lifecycle leaked resources');
   }
-  report('App lifecycle: sampled iteration probes, active reference abort, idle cache reuse, stale replies, preview supersession, transfer ownership, compact/minimum tile policies and telemetry, first-tile events and disposal passed.');
+  // Distance tiles are 254 pixels wide and cross the 1024-pixel surfaces:
+  // every surface receives its own columns, and together they cover the frame.
+  {
+    const width = 2300, height = 70;
+    const f = await lifecycleFixture({width, height, zoom: 0, imag: '0.5', colouring: 'distance', progressive: false});
+    await f.advance(16); f.complete();
+    const surfaces = f.canvases.filter(canvas => canvas.puts);
+    let area = 0;
+    for (const canvas of surfaces) for (const put of canvas.puts) {
+      assertLifecycle(put.x >= 0 && put.y >= 0 && put.x + put.width <= canvas.width && put.y + put.height <= canvas.height,
+        `Tile pixels outside their surface: ${JSON.stringify(put)} in ${canvas.width}x${canvas.height}`);
+      area += put.width * put.height;
+    }
+    assertLifecycle(surfaces.length === 3 && area === width * height, `Distance tiles did not cover the surfaces (${surfaces.length}: ${surfaces.map(c => c.width + "x" + c.height)}, ${area})`);
+    f.app.dispose();
+    assertLifecycle(!f.errors.length, `Distance lifecycle failed: ${f.errors}`);
+  }
+  report('App lifecycle: distance tiles across surfaces, sampled iteration probes, active reference abort, idle cache reuse, stale replies, preview supersession, transfer ownership, compact/minimum tile policies and telemetry, first-tile events and disposal passed.');
   testDone = true;
-})().catch(error => { report(String(error.stack || error)); });
+})().catch(error => { report(`${error}\n${error.stack || ""}`); });

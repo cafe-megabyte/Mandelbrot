@@ -1,6 +1,6 @@
 import {createResizeScheduler} from './resize-scheduler.js';
 import {createImageExport} from './image-export.js';
-import {createView, fixedDecimal, previewTransform, probeLimit, probePoints, sampledIterations, standardIterations, viewFragment, viewFromFragment} from './view.js';
+import {colouringParameter, createView, fixedDecimal, iterationParameter, previewTransform, probeLimit, probePoints, sampledIterations, standardIterations, viewFragment, viewFromFragment} from './view.js';
 import {createNavigation} from './navigation.js';
 import {createMenu} from './menu.js';
 import {createOverview} from './overview.js';
@@ -8,6 +8,7 @@ import {createVideoExport} from './video-export.js';
 import {createTileQueue} from './tile-queue.js';
 import {createPresentation} from './presentation.js';
 import {createPreviewRenderer} from './preview.js';
+import {usesRaw} from './colouring.js';
 
 const TILE_WIDTH = 256, TILE_HEIGHT = 64, SURFACE_SIZE = 1024;
 // WebKit merges concurrent loads of one worker URL, and the merged loads bypass
@@ -61,11 +62,29 @@ export async function start(root, options = {}) {
   const wasmBytes = backend === 'simd128' ? simdBytes : await loadBytes('engine-scalar.wasm');
   const module = await WebAssembly.compile(wasmBytes);
   if (WebAssembly.Module.imports(module).length) throw new Error('Unexpected WASM imports');
+  // Binary decomposition and distance colour the raw module's escape data
+  // (web/colouring.js). It is loaded on first use; the default colouring
+  // never fetches it.
+  let rawModule = null, rawModuleLoading = null;
+  function loadRawModule() {
+    if (rawModuleLoading) return rawModuleLoading;
+    rawModuleLoading = loadBytes(backend === 'simd128' ? 'engine-simd-raw.wasm' : 'engine-scalar-raw.wasm')
+      .then(bytes => WebAssembly.compile(bytes)).then(compiled => {
+        if (WebAssembly.Module.imports(compiled).length) throw new Error('Unexpected WASM imports');
+        if (disposed) return compiled;
+        rawModule = compiled;
+        for (const slot of slots) slot.worker.postMessage({type: 'raw-module', module: compiled});
+        for (const slot of slots) dispatch(slot);
+        return compiled;
+      });
+    rawModuleLoading.catch(fail);
+    return rawModuleLoading;
+  }
   // One logical core stays free for the page. Each render worker keeps its own
   // deep reference (about 25 MiB at the deepest fixture), so 16 bounds memory.
   const workerCount = Math.max(1, Math.min(16, options.workers || (navigator.hardwareConcurrency || 2) - 1));
   const canvasReadFrequently = options.willReadFrequently===undefined ? options.progressive!==false : !!options.willReadFrequently;
-  const previews = options.preview === false ? null : createPreviewRenderer({module,engineOptions:options.engineOptions,
+  const previews = options.preview === false ? null : createPreviewRenderer({module,rawModule:()=>rawModule,engineOptions:options.engineOptions,
     gpu:options.gpuPreview!==false,snapshot:(...args)=>view.snapshot(...args),show:showPreview});
   const imageExport = createImageExport(root, frame => !disposed && pending === frame &&
     frame.completed === frame.total && frame.shown && root.dataset.resizeMode === 'idle', options.export);
@@ -97,7 +116,7 @@ export async function start(root, options = {}) {
     }});
   // Zoom video: its own workers render keyframes of the current view.
   const video = createVideoExport({language: progressLanguage, document, window, navigator, module,
-    workers: workerCount, engineOptions: options.engineOptions, target: currentView, screen: rasterSize,
+    workers: workerCount, engineOptions: options.engineOptions, target: currentView, screen: rasterSize, rawModule: loadRawModule,
     tilePolicy: target => {
       const compact = useCompactTiles(target, options);
       return {adaptive: options.adaptiveTiles !== false, compact, minPixels: minimumTilePixels(target, options, compact)};
@@ -107,12 +126,14 @@ export async function start(root, options = {}) {
     videoAvailable: () => options.video !== false && video.available(), exportVideo: video.open,
     fullscreenAvailable, fullscreenActive: () => !!document.fullscreenElement,
     currentFields: () => {
-      const current = currentView(), iteration = {iterationMode: current.iterationMode, manualIterations: current.manualIterations};
+      const current = currentView(), iteration = {iterationMode: current.iterationMode, manualIterations: current.manualIterations,
+        colouring: current.colouring};
       if (linkFields?.revision === current.revision) return {...linkFields, ...iteration};
       return {x: fixedDecimal(current.real, current.bits), y: fixedDecimal(current.imag, current.bits), zoom: String(current.zoom), ...iteration};
     },
     // Standard limit for a typed zoom on this raster, and the sampled limit
     // of the current view once its probes have run.
+    setColouring,
     iterationStatus: zoom => {
       const current = currentView(), raster = rasterSize(), level = Number(zoom);
       const standard = Number.isFinite(level) && level >= 0 && raster
@@ -132,6 +153,16 @@ export async function start(root, options = {}) {
   // of the longer exact binary expansion of the same coordinates.
   function rememberLink(target) {
     linkFields = target && {revision: currentView().revision, x: target.real, y: target.imag, zoom: String(target.zoom)};
+  }
+  // Only the colouring changes: a link's own short digits stay in the URL.
+  function setColouring(colouring) {
+    const before = currentView(), link = linkFields?.revision === before.revision ? linkFields : null;
+    view.setColouring(colouring);
+    const after = currentView();
+    if (link) link.revision = after.revision;
+    saveURL(link ? `#x=${link.x}&y=${link.y}&zoom=${link.zoom}` +
+      iterationParameter(after.iterationMode, after.manualIterations) + colouringParameter(after.colouring) : undefined);
+    selectView();
   }
   function showView(target, fragment) { view.set(target); rememberLink(fragment && target); saveURL(fragment); selectView(); }
   function exportStatus() {
@@ -265,7 +296,7 @@ export async function start(root, options = {}) {
         else lostSlot(slot, error);
       };
       worker.onmessageerror = () => lostSlot(slot, new Error('Worker message could not be decoded'));
-      worker.postMessage({type: 'init', module, engineOptions: options.engineOptions});
+      worker.postMessage({type: 'init', module, rawModule, engineOptions: options.engineOptions});
     });
   }
 
@@ -292,6 +323,7 @@ export async function start(root, options = {}) {
       return;
     }
     if (pending.view.perturb && !pending.reference) return;
+    if (usesRaw(pending.view.colouring) && !rawModule) return;
     let job = pending.retry.pop();
     if (!job) {
       const tile = pending.queue.take();
@@ -316,7 +348,21 @@ export async function start(root, options = {}) {
     slot.worker.postMessage({...job, precisionHint:pending.precisionHint, buffer: transfer}, transfer ? [transfer] : []);
   }
 
+  // Tiles may cross a surface column (distance tiles are 254 pixels wide):
+  // copy each surface's columns separately.
   function putPixels(frame, x, y, width, height, pixels) {
+    const split = SURFACE_SIZE - x % SURFACE_SIZE;
+    if (width > split) {
+      for (let column = 0; column < width;) {
+        const columns = Math.min(width - column, SURFACE_SIZE - (x + column) % SURFACE_SIZE);
+        const part = new Uint8ClampedArray(columns * height * 4);
+        for (let row = 0; row < height; ++row)
+          part.set(pixels.subarray((row * width + column) * 4, (row * width + column + columns) * 4), row * columns * 4);
+        putPixels(frame, x + column, y, columns, height, part);
+        column += columns;
+      }
+      return;
+    }
     for (let row = 0; row < height;) {
       const targetY = y + row, rows = Math.min(height - row, SURFACE_SIZE - targetY % SURFACE_SIZE);
       const surface = frame.surfaces.get(`${Math.floor(x / SURFACE_SIZE)},${Math.floor(targetY / SURFACE_SIZE)}`);
@@ -684,6 +730,7 @@ export async function start(root, options = {}) {
   // prepare a global reference if needed and start the tiles.
   function beginWork(frame) {
     if (disposed || pending !== frame) return;
+    if (usesRaw(frame.view.colouring) && !rawModule) loadRawModule();
     for (const slot of [...slots]) if (slot.memoryIterations &&
         (!frame.view.deep || frame.view.iterations*2 < slot.memoryIterations)) {
       slot.worker.terminate(); slots.splice(slots.indexOf(slot),1); newSlot().catch(fail);

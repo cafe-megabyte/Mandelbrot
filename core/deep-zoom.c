@@ -670,6 +670,18 @@ static inline __attribute__((always_inline)) int certified_colour(unsigned n,dou
     if(!(fractional>reserve && fractional<1-reserve) && orbit>0x1p-17)return 0;
     *pixel=palette[(unsigned)(int64_t)index&4095u];return 1;
 }
+/* Raw output (see ESCAPE in mandelbrot.c): the same certificate decides
+ * which stage finishes a pixel, so every stage does exactly the work of the
+ * default module; an accepted pixel then stores n and z_n instead. */
+#ifdef MANDELBROT_RAW
+static inline __attribute__((always_inline)) int certified_raw(unsigned n,double magnitude,double re,double im,double spread,uint32_t *pixel){
+    if(!certified_colour(n,magnitude,spread,pixel))return 0;
+    *pixel=raw_escape(n,re,im);return 1;
+}
+#define CERTIFIED(n,magnitude,re,im,spread,pixel) certified_raw((n),(magnitude),(re),(im),(spread),(pixel))
+#else
+#define CERTIFIED(n,magnitude,re,im,spread,pixel) certified_colour((n),(magnitude),(spread),(pixel))
+#endif
 /* Bound on |mc-|z|^2| for a computed magnitude mc=fl(xr^2+xi^2) (or the DD
  * sum's high part) of a point x with |x-z|<=e: |z|^2 lies within e(2|x|+e)
  * of |x|^2, |x|<=anorm(1+2^-50), and mc errs by <2^-50 mc. The final factor
@@ -720,7 +732,7 @@ static inline __attribute__((always_inline)) uint32_t dd_pixel_impl(Extended dc,
         }
         if(margin.hi>0 || (!margin.hi && margin.lo>0)){
             uint32_t pixel=0;double magnitude=mag.hi+mag.lo;
-            if(!certified_colour(n,magnitude,magnitude_spread(error,norm,magnitude),&pixel))*certain=0;
+            if(!CERTIFIED(n,magnitude,x.hi+x.lo,y.hi+y.lo,magnitude_spread(error,norm,magnitude),&pixel))*certain=0;
             return dd_result(pixel,n);
         }
     }
@@ -867,8 +879,10 @@ static unsigned dd_batch(uint16_t *pending,unsigned count){
                 DDLanes *m=lane<2?&m0:&m1;const DDBatch *b=&batch[lane>>1];
                 double magnitude=dv_get(m->hi,lane&1)+dv_get(m->lo,lane&1);uint32_t pixel=0;
                 deep_dd_iterations+=n;refill|=bit;
-                if(certified_colour(n,magnitude,magnitude_spread(dv_get(b->error,lane&1),dv_get(b->norm,lane&1),magnitude),&pixel))
-                    output[slot[lane]]=pixel;
+                if(CERTIFIED(n,magnitude,dv_get(b->x.hi,lane&1)+dv_get(b->x.lo,lane&1),dv_get(b->y.hi,lane&1)+dv_get(b->y.lo,lane&1),
+                        magnitude_spread(dv_get(b->error,lane&1),dv_get(b->norm,lane&1),magnitude),&pixel)){
+                    output[slot[lane]]=pixel;KEEP(slot[lane]);
+                }
                 else pending[uncertain_count++]=(uint16_t)slot[lane];
             }else if(n==limit){deep_dd_iterations+=n;output[slot[lane]]=UINT32_C(0xff000000);refill|=bit;}
         }
@@ -1202,9 +1216,9 @@ static uint32_t fixed_pixel(Extended dc) {
             Extended uncertainty=mul_ext(error,add_ext(scale_ext(norm,2),error));
             if(rounded_product)uncertainty=add_ext(uncertainty,ext(4,0,-32*(int)fraction));
             if(uncertainty.r && !less_ext(uncertainty,norm_ext(margin))){precision_needed=1;return fixed_result(0,n);}
-            if(margin.r>0)return fixed_result(colour(n,mag),n);
+            if(margin.r>0)return fixed_result(ESCAPE(n,normal_double(z),z.i*power_two(z.e),mag),n);
         }
-        else if(mag>4)return fixed_result(colour(n,mag),n);}
+        else if(mag>4)return fixed_result(ESCAPE(n,normal_double(z),z.i*power_two(z.e),mag),n);}
     return fixed_result(UINT32_C(0xff000000),limit);
 }
 /* DD (106 bits) is tried only where it can succeed. A pixel reaches this
@@ -1443,7 +1457,7 @@ static inline __attribute__((always_inline)) int perturb_finish(PerturbState *p,
             escaped=perturb_margin(p->m,ext(p->dr,p->di,0),ext(anorm*(1+0x1p-50),0,0),ext(p->error,0,0));
             if(escaped<0)return 2;
         }
-        if(escaped)return certified_colour(p->n,magnitude,spread,pixel)?1:2;
+        if(escaped)return CERTIFIED(p->n,magnitude,xr,xi,spread,pixel)?1:2;
     }
     p->dn2=p->dr*p->dr+p->di*p->di;
     if(p->m>=deep_header->count || magnitude<p->dn2){
@@ -1531,7 +1545,7 @@ static __attribute__((noinline)) void perturb_queue_scalar(const uint16_t *queue
         PerturbState p;uint32_t pixel=0;unsigned index=queue[k];
         perturb_start(&p,pending_dc(index));
         int state=perturb_run(&p,&pixel);deep_perturb_iterations+=p.computed;
-        if(state==2)pending[pending_count++]=(uint16_t)index;else output[index]=pixel;
+        if(state==2)pending[pending_count++]=(uint16_t)index;else {output[index]=pixel;KEEP(index);}
     }
 }
 static void perturb_batch(const uint16_t *queue,unsigned count){
@@ -1621,7 +1635,7 @@ static void perturb_batch(const uint16_t *queue,unsigned count){
                     if(result){
                         deep_perturb_iterations+=p->computed;
                         if(result==2)pending[pending_count++]=(uint16_t)p->index;
-                        else output[p->index]=pixel;
+                        else {output[p->index]=pixel;KEEP(p->index);}
                         finished|=bit;
                     }else perturb_lane_store(&lanes[lane>>1],lane&1,p);
                 }
@@ -1663,7 +1677,7 @@ static void perturb_batch(const uint16_t *queue,unsigned count){
                 if(result){
                     deep_perturb_iterations+=p->computed;
                     if(result==2)pending[pending_count++]=(uint16_t)p->index;
-                    else output[p->index]=pixel;
+                    else {output[p->index]=pixel;KEEP(p->index);}
                     finished|=bit;
                 }else perturb_lane_store(&lanes[lane>>1],lane&1,p);
             }
@@ -1722,7 +1736,7 @@ static inline __attribute__((always_inline)) uint32_t perturb_pixel(Extended dc)
         }
         if(escaped){
             uint32_t pixel=0;
-            if(!certified_colour(n,magnitude,spread,&pixel))pixel=uncertain_pixel(dc);
+            if(!CERTIFIED(n,magnitude,normal_double(actual),actual.i*power_two(actual.e),spread,&pixel))pixel=uncertain_pixel(dc);
             return perturb_result(pixel,computed);
         }
         if(m>=deep_header->count){
@@ -1909,7 +1923,7 @@ static int dd_perturb_pixel(Extended dc,uint32_t *pixel){
             escaped=perturb_margin(m,ext(tr.hi,ti.hi,E),ext(anorm*(1+0x1p-50),0,0),ext(error,0,E));
             if(escaped<0){deep_dd_perturb_iterations+=n;return 2;}
         }
-        if(escaped){deep_dd_perturb_iterations+=n;return certified_colour(n,magnitude,spread,pixel)?1:2;}
+        if(escaped){deep_dd_perturb_iterations+=n;return CERTIFIED(n,magnitude,xr,xi,spread,pixel)?1:2;}
         double tnorm=__builtin_sqrt(tr.hi*tr.hi+ti.hi*ti.hi);
         if(m>=count || scaled_less(anorm,-E,tnorm)){
             double scaled_z=scale_two(anorm,-E);
@@ -1934,7 +1948,7 @@ static unsigned dd_perturb_pending(uint16_t *list,unsigned count){
     unsigned remaining=0;
     for(unsigned k=0;k<count;++k){
         uint32_t pixel=0;unsigned index=list[k];
-        if(dd_perturb_pixel(pending_dc(index),&pixel)==1)output[index]=pixel;
+        if(dd_perturb_pixel(pending_dc(index),&pixel)==1){output[index]=pixel;KEEP(index);}
         else list[remaining++]=(uint16_t)index;
     }
     return remaining;
@@ -1944,7 +1958,7 @@ static unsigned finish_pending(void){
         unsigned index=pending[pending_position];
         uint32_t pixel=fixed_pixel(pending_dc(index));
         if(precision_needed)return 0;
-        output[index]=pixel;
+        output[index]=pixel;KEEP(index);
     }
     pending_count=pending_position=0;tile_phase=0;
     return tile_w*tile_h*4;
@@ -2073,7 +2087,7 @@ static unsigned render_deep_tile(unsigned tx,unsigned ty,unsigned width,unsigned
                 if(!prepare_local_reference(rx,ry,rw,rh))return 0;
             }
         }
-        output[index]=pixel;tile_completed=index+1;
+        output[index]=pixel;KEEP(index);tile_completed=index+1;
         if(++x==width){x=0;++y;axis_row=axis_possible && y<height && exact_axis_row(ty+y);}
     }
     if(queue_count){perturb_batch(perturb_queue,queue_count);queue_count=0;}

@@ -9,6 +9,7 @@ INTERNAL="$PWD/build/internal"
 "$INTERNAL/tests/deep-check"
 "$INTERNAL/host-tools/js-runner" "$INTERNAL/wasm/engine-simd.wasm" tests/wasm-compare.js
 "$INTERNAL/host-tools/js-runner" "$INTERNAL/wasm/engine-simd.wasm" tests/deep-wasm-check.js
+"$INTERNAL/host-tools/js-runner" "$INTERNAL/wasm/engine-simd.wasm" tests/raw-check.js
 "$INTERNAL/host-tools/js-runner" "$INTERNAL/wasm/engine-simd.wasm" tests/view-url-check.js
 "$INTERNAL/host-tools/js-runner" "$INTERNAL/wasm/engine-simd.wasm" tests/png-metadata-check.js
 "$INTERNAL/host-tools/js-runner" "$INTERNAL/wasm/engine-simd.wasm" tests/symmetry-check.js

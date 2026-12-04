@@ -80,6 +80,28 @@ assert(snapshot(view).iterations===standardIterations(33.7,2000,1600),'Snapshot 
 }
 for(const [standard,escapes,iterations] of [[9216,[9470,0,-1],12032],[9216,[0,-1],9216],[9216,[100],9216],[9216,[],9216],[512,[2048],2560]])
   assert(sampledIterations(standard,escapes).iterations===iterations,`Sampled limit for ${escapes}`);
+// Colourings: the default adds nothing to a link, so old links are generated
+// unchanged; binary/distance round-trip; a colour change keeps the view.
+{
+  const colours=createView();colours.set({real:'-0.5',imag:'0.25',zoom:3});
+  const plain=viewFragment(snapshot(colours));
+  assert(plain==='#x=-0.5&y=0.25&zoom=3' && snapshot(colours).colouring==='smooth','Default colouring changed the link');
+  assert(viewFromFragment(plain).colouring==='smooth' && viewFromFragment('#x=0&y=0&zoom=1&color=smooth').colouring==='smooth','Default colouring');
+  for(const colouring of ['binary','distance','bw']){
+    colours.setColouring(colouring);
+    const link=viewFragment(snapshot(colours));
+    assert(link===`#x=-0.5&y=0.25&zoom=3&color=${colouring}`,`${colouring} link`);
+    const parsed=viewFromFragment(link);assert(parsed.colouring===colouring,`${colouring} round trip`);
+    const restored=createView();restored.set(parsed);samePoint(snapshot(restored),snapshot(colours));
+    assert(snapshot(restored).colouring===colouring && createView(snapshot(colours)).snapshot(10,10).colouring===colouring,`${colouring} restore`);
+  }
+  colours.set({iterationMode:'sampled',colouring:'binary'});
+  assert(viewFragment(snapshot(colours))==='#x=-0.75&y=0&zoom=0&iter=sampled&color=binary','Start view with options');
+  colours.setColouring('smooth');assert(viewFragment(snapshot(colours))==='#x=-0.75&y=0&zoom=0&iter=sampled','Back to smooth');
+  colours.reset();assert(snapshot(colours).colouring==='smooth' && viewFragment(snapshot(colours))==='','Reset kept a colouring');
+  for(const fragment of ['#x=0&y=0&zoom=1&color=','#x=0&y=0&zoom=1&color=rainbow','#x=0&y=0&zoom=1&color=binary&color=distance'])
+    assert(viewFromFragment(fragment)===null,`Accepted malformed colouring: ${fragment}`);
+}
 const signed=viewFromFragment('#x=%2B0.5&y=-0.125&zoom=1.5');
 assert(signed?.real==='+0.5' && signed.imag==='-0.125' && signed.zoom===1.5,'Encoded coordinate failed');
 for(const bits of [0,1,32,160,1760])for(const value of [0n,1n,-1n,3n,-17n,(1n<<BigInt(bits))+1n])

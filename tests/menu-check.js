@@ -51,13 +51,25 @@ for (const [input, expected] of [
     {x: '0.25', iterationMode: 'manual', iterations: '777'}],
   ['{"center_x":"0.25","iterations":9216,"iteration_mode":"standard"}', {x: '0.25', iterationMode: 'standard'}],
   ['{"center_x":"0.25","iteration_mode":"manual"}', {x: '0.25'}],
-  ['#x=1&y=0&zoom=2&iter=auto', {x: '1', y: '0', zoom: '2'}]
+  ['#x=1&y=0&zoom=2&iter=auto', {x: '1', y: '0', zoom: '2'}],
+  // Colourings: color= in links, "coloring" in metadata (JSON and XMP).
+  ['#x=1&y=0&zoom=2&color=binary', {x: '1', y: '0', zoom: '2', colouring: 'binary'}],
+  ['{"center_x":"0.25","iteration_mode":"standard","coloring":"distance"}', {x: '0.25', colouring: 'distance', iterationMode: 'standard'}],
+  ['<mb:CenterX>0.25</mb:CenterX><mb:Coloring>smooth</mb:Coloring>', {x: '0.25', colouring: 'smooth'}],
+  ['#x=1&y=0&zoom=2&color=bw', {x: '1', y: '0', zoom: '2', colouring: 'bw'}],
+  ['{"center_x":"0.25","coloring":"bw"}', {x: '0.25', colouring: 'bw'}],
+  ['#x=1&y=0&zoom=2&color=bwx', {x: '1', y: '0', zoom: '2'}],
+  ['#x=1&y=0&zoom=2&color=rainbow', {x: '1', y: '0', zoom: '2'}]
 ]) same(extractView(input), expected, `extractView(${JSON.stringify(input.slice(0, 50))})`);
 for (const [input, expected] of [['50.000', 50000], ['50,000', 50000], [' 1 234 567 ', 1234567], ["10'000", 10000],
   ['9216', 9216], ['', null], ['1e5', null], ['-20', null], ['12a', null]])
   same(parseIterations(input), expected, `parseIterations(${JSON.stringify(input)})`);
 same(viewInput({x: '0.25', y: '0', zoom: '33.7', iterationMode: 'manual', iterations: '50.000'}, viewFromFragment).fragment,
   '#x=0.25&y=0&zoom=33.7&iter=50000', 'manual limit in the typed link');
+same(viewInput({x: '0.25', y: '0', zoom: '1', iterationMode: 'manual', iterations: '777', colouring: 'distance'}, viewFromFragment).fragment,
+  '#x=0.25&y=0&zoom=1&iter=777&color=distance', 'colouring in the typed link');
+same(viewInput({x: '0.25', y: '0', zoom: '1', colouring: 'smooth'}, viewFromFragment).fragment,
+  '#x=0.25&y=0&zoom=1', 'default colouring adds nothing to the typed link');
 same(viewInput({x: '0.25', y: '0', zoom: '33.7', iterationMode: 'sampled', iterations: '12.032'}, viewFromFragment).fragment,
   '#x=0.25&y=0&zoom=33.7&iter=sampled', 'sampled mode ignores the shown number');
 same(viewInput({x: '0.25', y: '0', zoom: '33.7', iterationMode: 'standard', iterations: 'x'}, viewFromFragment).fragment,

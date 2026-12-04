@@ -176,6 +176,29 @@ static inline uint32_t colour(unsigned n, double magnitude) {
     unsigned index = (unsigned)(int64_t)__builtin_floor(colour_phase(n, magnitude)) & 4095u;
     return palette[index];
 }
+/* Raw output (engine-*-raw.wasm, built with -DMANDELBROT_RAW): an escaped
+ * pixel stores its escape iteration n in output[] and z_n in raw_real/raw_imag
+ * instead of a colour; JavaScript colours it (web/colouring.js). Interior
+ * pixels keep 0xff000000, which no iteration count reaches (limit<2^31).
+ * ESCAPE replaces colour() where z_n is known and KEEP copies z_n next to the
+ * stored value. Without MANDELBROT_RAW both expand to the original code, so
+ * the default modules are byte-identical to builds without these macros. */
+#ifdef MANDELBROT_RAW
+static _Alignas(16) float raw_real[MANDELBROT_TILE_PIXELS], raw_imag[MANDELBROT_TILE_PIXELS];
+static double escape_real, escape_imag;
+static inline uint32_t raw_escape(unsigned n, double x, double y) {
+    if (n == limit) return UINT32_C(0xff000000);
+    escape_real = x; escape_imag = y;
+    return n;
+}
+#define ESCAPE(n, x, y, magnitude) raw_escape((n), (x), (y))
+#define KEEP(index) (raw_real[index] = (float)escape_real, raw_imag[index] = (float)escape_imag)
+const float *mandelbrot_raw_real(void) { return raw_real; }
+const float *mandelbrot_raw_imag(void) { return raw_imag; }
+#else
+#define ESCAPE(n, x, y, magnitude) colour((n), (magnitude))
+#define KEEP(index) ((void)0)
+#endif
 
 /* Cached squares remove two multiplications from the next iteration. All
  * orbit state is local; no allocation, calls, palette work or stores here. */
@@ -199,7 +222,7 @@ static inline __attribute__((always_inline)) uint32_t finish_orbit(double cr, do
             checkpoint_span *= 2; next_checkpoint = n + checkpoint_span;
         }
     }
-    return colour(n, xx + yy);
+    return ESCAPE(n, x, y, xx + yy);
 }
 static inline uint32_t scalar_pixel(double cr, double ci) {
     if (known_interior(cr, ci)) return UINT32_C(0xff000000);
@@ -274,7 +297,7 @@ static void render_stream(unsigned tx, unsigned ty, unsigned width, unsigned hei
                     pxx = px * px; pyy = py * py;
                     ++n;
                 } while (n < prefix && pxx + pyy <= 4.0);
-                if (pxx + pyy > 4.0) { output[pixel] = colour(n, pxx + pyy); continue; }
+                if (pxx + pyy > 4.0) { output[pixel] = ESCAPE(n, px, py, pxx + pyy); KEEP(pixel); continue; }
                 if (n == limit) { output[pixel] = UINT32_C(0xff000000); continue; }
                 cr = r; ci_lane = i; index[lane] = pixel; active |= 1u << lane;
                 start[lane] = tick - n; next_check[lane] = 16; span[lane] = 16;
@@ -309,11 +332,19 @@ static void render_stream(unsigned tx, unsigned ty, unsigned width, unsigned hei
         wasm_v128_store(magnitude + 2, wasm_f64x2_add(xx1, yy1));
         wasm_v128_store(magnitude + 4, wasm_f64x2_add(xx2, yy2));
         wasm_v128_store(magnitude + 6, wasm_f64x2_add(xx3, yy3));
+#ifdef MANDELBROT_RAW
+        double lane_x[STREAM_LANES], lane_y[STREAM_LANES];
+        wasm_v128_store(lane_x, x0); wasm_v128_store(lane_x + 2, x1); wasm_v128_store(lane_x + 4, x2); wasm_v128_store(lane_x + 6, x3);
+        wasm_v128_store(lane_y, y0); wasm_v128_store(lane_y + 2, y1); wasm_v128_store(lane_y + 4, y2); wasm_v128_store(lane_y + 6, y3);
+#endif
         unsigned finished = 0;
         for (unsigned lane = 0; lane < STREAM_LANES; ++lane) {
             if (!(active & (1u << lane))) continue;
             uint64_t n = tick - start[lane];
-            if (escaped & (1u << lane)) { output[index[lane]] = colour((unsigned)n, magnitude[lane]); finished |= 1u << lane; }
+            if (escaped & (1u << lane)) {
+                output[index[lane]] = ESCAPE((unsigned)n, lane_x[lane], lane_y[lane], magnitude[lane]); KEEP(index[lane]);
+                finished |= 1u << lane;
+            }
             else if (n == limit) { output[index[lane]] = UINT32_C(0xff000000); finished |= 1u << lane; }
         }
         if (!(tick & 63)) {
@@ -354,7 +385,7 @@ unsigned render_tile(unsigned tx, unsigned ty, unsigned width, unsigned height) 
         unsigned col = 0;
         for (; col < width; ++col) {
             double cr = centre_real + (((double)(tx + col) + 0.5) - half_width) * step;
-            *dst++ = scalar_pixel(cr, ci);
+            *dst = scalar_pixel(cr, ci); KEEP(dst - output); ++dst;
         }
     }
 #endif

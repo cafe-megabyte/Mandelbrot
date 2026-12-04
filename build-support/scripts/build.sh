@@ -176,9 +176,14 @@ build_web() {
     # and adds lossy fast-math semantics. The orbit keeps a fixed operation order.
     # A single translation unit enables whole-core inlining without LLVM LTO,
     # which the small XCC object linker does not consume.
-    for VARIANT in scalar simd; do
+    # The -raw modules store escape iteration and z_n instead of a colour
+    # (MANDELBROT_RAW, see core/mandelbrot.c); the page loads them only for the
+    # binary decomposition and distance colourings. The default modules are
+    # compiled from the same sources without that macro.
+    for VARIANT in scalar simd scalar-raw simd-raw; do
         set --
-        if [ "$VARIANT" = simd ]; then set -- -msimd128; fi
+        case "$VARIANT" in simd*) set -- -msimd128;; esac
+        case "$VARIANT" in *-raw) set -- "$@" -DMANDELBROT_RAW=1;; esac
         "$CC" --target=wasm32-unknown-unknown -ffreestanding -fno-builtin -O3 \
             -ffp-contract=off -fno-math-errno -std=c11 -Wall -Wextra -Werror "$@" \
             -c web/native/wasm-adapter.c -o "$INTERNAL/wasm/objects/$VARIANT.o"
@@ -186,6 +191,7 @@ build_web() {
             -ffp-contract=off -fno-math-errno -std=c11 "$@" \
             -S web/native/wasm-adapter.c -o "$INTERNAL/wasm/engine-$VARIANT.s"
         EXPORTS='abi_version configure configure_view iteration_limit pixel_step render_tile output_address tile_width tile_height deep_allocate deep_input_address deep_digits deep_data_address deep_data_size deep_begin deep_reference deep_finish deep_configure deep_render_tile deep_stat_skipped deep_stat_fallbacks deep_needs_precision deep_default_options deep_set_options deep_reset_stats deep_grow_precision deep_render_tile_resume deep_tile_completed_pixels deep_stat_dd_fallbacks deep_stat_dd_iterations deep_stat_fixed_iterations deep_stat_reference_iterations deep_stat_local_references deep_stat_perturb_iterations deep_stat_certified_pixels deep_stat_certificate_iterations deep_stat_dd_perturb_iterations deep_stat_dd_perturb_pixels deep_set_reference_pause deep_reference_paused deep_probe'
+        case "$VARIANT" in *-raw) EXPORTS="$EXPORTS raw_format raw_real_address raw_imag_address";; esac
         set --
         for NAME in $EXPORTS; do set -- "$@" -e "$NAME"; done
         "$LINKER" -nostdlib --entry-point= --stack-size=65536 "$@" \
@@ -196,7 +202,7 @@ build_web() {
     STAGE="$INTERNAL/web/staging"
     rm -rf "$STAGE"; mkdir -p "$STAGE/releases/$RELEASE"
     if [ -d build/web/releases ]; then cp -R build/web/releases/. "$STAGE/releases/"; fi
-    cp web/presentation.js web/preview.js web/preview-worker.js web/app.js web/resize-scheduler.js web/image-export.js web/png-worker.js web/png-metadata.js web/srgb-profile.js web/engine-worker.js web/view.js web/navigation.js web/menu.js web/overview.js web/video-export.js web/video-plan.js web/mp4-muxer.js web/reference-worker.js web/tile-queue.js "$STAGE/releases/$RELEASE/"
+    cp web/presentation.js web/preview.js web/preview-worker.js web/app.js web/resize-scheduler.js web/image-export.js web/png-worker.js web/png-metadata.js web/srgb-profile.js web/engine-worker.js web/view.js web/navigation.js web/menu.js web/overview.js web/video-export.js web/video-plan.js web/mp4-muxer.js web/reference-worker.js web/tile-queue.js web/colouring.js "$STAGE/releases/$RELEASE/"
     cp "$INTERNAL/wasm/"*.wasm "$STAGE/releases/$RELEASE/"
     cp "$INTERNAL/toolchain/xcc/source/LICENSE" "$STAGE/releases/$RELEASE/XCC-LICENSE.txt"
     printf '%s\n' "$RELEASE" > "$STAGE/release.txt"

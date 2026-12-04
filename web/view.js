@@ -47,22 +47,33 @@ export function validManualIterations(value) {
 export function iterationParameter(mode, manual) {
   return mode === 'sampled' ? '&iter=sampled' : mode === 'manual' ? `&iter=${manual}` : '';
 }
+// Colourings (web/colouring.js): "smooth" is the core's palette colouring and
+// the default; "binary" (binary decomposition) and "distance" (distance
+// estimate) colour the raw modules' escape data; "bw" (black and white: the set
+// black, everything else white) maps the default modules' colours.
+export const COLOURINGS = ['smooth', 'binary', 'distance', 'bw'];
+export function validColouring(value) { return COLOURINGS.includes(value); }
+// The colouring parameter of a link, or '' for the default smooth colouring:
+// links without it stay valid and are generated exactly as before.
+export function colouringParameter(colouring) {
+  return validColouring(colouring) && colouring !== 'smooth' ? `&color=${colouring}` : '';
+}
 export function viewFragment(view) {
   const x = fixedDecimal(view.real, view.bits), y = fixedDecimal(view.imag, view.bits);
-  const iter = iterationParameter(view.iterationMode, view.manualIterations);
-  if (!view.zoom && x === '-0.75' && y === '0' && !iter) return '';
-  return `#x=${x}&y=${y}&zoom=${view.zoom}${iter}`;
+  const options = iterationParameter(view.iterationMode, view.manualIterations) + colouringParameter(view.colouring);
+  if (!view.zoom && x === '-0.75' && y === '0' && !options) return '';
+  return `#x=${x}&y=${y}&zoom=${view.zoom}${options}`;
 }
 export function viewFromFragment(fragment) {
   try {
     const fields = new Map();
     for (const entry of fragment.replace(/^#/, '').split('&')) {
       const [name, ...rest] = entry.split('=');
-      if (!['x','y','zoom','iter'].includes(name)) continue;
+      if (!['x','y','zoom','iter','color'].includes(name)) continue;
       if (fields.has(name)) return null;
       fields.set(name, decodeURIComponent(rest.join('=')));
     }
-    const real = fields.get('x'), imag = fields.get('y'), level = fields.get('zoom'), iter = fields.get('iter');
+    const real = fields.get('x'), imag = fields.get('y'), level = fields.get('zoom'), iter = fields.get('iter'), color = fields.get('color');
     // Our links contain plain decimal coordinates, never rounded doubles or
     // huge decimal exponents that could allocate unbounded powers of ten.
     const decimal = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
@@ -76,11 +87,13 @@ export function viewFromFragment(fragment) {
         iterationMode = 'manual'; manualIterations = Number(iter);
       } else return null;
     }
+    if (color !== undefined && !validColouring(color)) return null;
+    const colouring = color ?? 'smooth';
     // An exact binary decimal with k fractional digits needs at most k bits.
     // This also preserves guard bits retained after zooming back out.
     const places = text => (text.split('.')[1] || '').length;
     const bits = Math.ceil(Math.max(160,zoom+160,places(real),places(imag))/32)*32;
-    return {real, imag, zoom, bits, iterationMode, manualIterations};
+    return {real, imag, zoom, bits, iterationMode, manualIterations, colouring};
   } catch { return null; }
 }
 // The zoom-only budget for a physical raster; snapshot uses the same code.
@@ -117,8 +130,8 @@ export function sampledIterations(standard, escapes) {
 }
 export function createView(saved) {
   let bits = 160, real = decimalFixed('-0.75',bits), imag = 0n, zoom = 0, revision = 0;
-  let iterationMode = 'standard', manualIterations = null;
-  if(saved){bits=saved.bits;real=BigInt(saved.real);imag=BigInt(saved.imag);zoom=saved.zoom;revision=saved.revision;
+  let iterationMode = 'standard', manualIterations = null, colouring = 'smooth';
+  if(saved){if(validColouring(saved.colouring))colouring=saved.colouring;bits=saved.bits;real=BigInt(saved.real);imag=BigInt(saved.imag);zoom=saved.zoom;revision=saved.revision;
     if(ITERATION_MODES.includes(saved.iterationMode))iterationMode=saved.iterationMode;
     if(iterationMode==='manual'){manualIterations=saved.manualIterations;if(!validManualIterations(manualIterations))iterationMode='standard';}}
   function precision(minimum=160) {
@@ -141,7 +154,7 @@ export function createView(saved) {
     // from the probes before any reference or tile is computed.
     const iterations=iterationMode==='manual' ? manualIterations : standard;
     return {revision,zoom,bits,real:real.toString(),imag:imag.toString(),mantissa:physical,exponent,
-      iterations,standardIterations:standard,iterationMode,manualIterations,
+      iterations,standardIterations:standard,iterationMode,manualIterations,colouring,
       deep,perturb,centreReal:fixedNumber(real,bits),centreImag:fixedNumber(imag,bits)};
   }
   function change(factor,from,to,width,height) {
@@ -154,13 +167,19 @@ export function createView(saved) {
     if (!zoom) {real=decimalFixed('-0.75',bits);imag=0n;}
     ++revision;
   }
-  function set({real:r='-0.75',imag:i='0',zoom:z=0,bits:minimum=160,iterationMode:mode='standard',manualIterations:manual=null}) {
+  function set({real:r='-0.75',imag:i='0',zoom:z=0,bits:minimum=160,iterationMode:mode='standard',manualIterations:manual=null,colouring:colours='smooth'}) {
     if(!Number.isFinite(z)||z<0)throw new Error('Invalid zoom');
     if(!Number.isSafeInteger(minimum)||minimum<0||minimum>0x7fffffbf)throw new Error('Invalid precision');
     if(!ITERATION_MODES.includes(mode))throw new Error('Invalid iteration mode');
     if(mode==='manual' && !validManualIterations(manual))throw new Error('Invalid iteration limit');
+    if(!validColouring(colours))throw new Error('Invalid colouring');
     zoom=z;precision(minimum);real=decimalFixed(r,bits);imag=decimalFixed(i,bits);
-    iterationMode=mode;manualIterations=mode==='manual'?manual:null;++revision;
+    iterationMode=mode;manualIterations=mode==='manual'?manual:null;colouring=colours;++revision;
+  }
+  // Changes only the colouring; the view stays where it is.
+  function setColouring(colours){
+    if(!validColouring(colours))throw new Error('Invalid colouring');
+    if(colours!==colouring){colouring=colours;++revision;}
   }
   function reset(){set({});}
   // At the end of a navigation, move the centre by at most a quarter pixel
@@ -188,7 +207,7 @@ export function createView(saved) {
     if (!renderBands(Math.round(rows),snapshot(width,height,physicalWidth,physicalHeight)).mirroredRows) { imag=previous; return false; }
     ++revision;return true;
   }
-  return {snapshot,change,set,reset,alignAxis};
+  return {snapshot,change,set,setColouring,reset,alignAxis};
 }
 export function previewTransform(before,after,width,height) {
   if (!before || !after) return '';
@@ -206,6 +225,8 @@ export function previewTransform(before,after,width,height) {
 // Conjugate pixels can share a result only when reflection maps pixel centres
 // to pixel centres. Test the binary ratio exactly; alignAxis may have moved a
 // navigated view onto that grid, but this test never assumes it.
+// Binary decomposition is not symmetric (conjugation flips the sign of Im z),
+// so its rows are never mirrored.
 export function renderBands(height, view, tileHeight = 64) {
   const bytes = new DataView(new ArrayBuffer(8));
   function binary(value) {
@@ -223,7 +244,7 @@ export function renderBands(height, view, tileHeight = 64) {
   if (shift >= 0) numerator <<= BigInt(shift);
   else denominator <<= BigInt(-shift);
   const offset = numerator / denominator;
-  const aligned = numerator % denominator === 0n && offset > -BigInt(height) && offset < BigInt(height);
+  const aligned = view.colouring !== 'binary' && numerator % denominator === 0n && offset > -BigInt(height) && offset < BigInt(height);
   const sum = aligned ? height - 1 + Number(offset) : -1;
   const upper = sum >= height - 1;
   const spacing = view.mantissa * 2 ** view.exponent;

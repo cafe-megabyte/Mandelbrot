@@ -13,4 +13,8 @@ unsigned iteration_limit(void);
 double pixel_step(void);
 unsigned render_tile(unsigned x, unsigned y, unsigned width, unsigned height);
 const uint32_t *mandelbrot_output(void);
+#ifdef MANDELBROT_RAW
+const float *mandelbrot_raw_real(void);
+const float *mandelbrot_raw_imag(void);
+#endif
 #endif

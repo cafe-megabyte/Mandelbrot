@@ -23,6 +23,7 @@ All text, XMP and EXIF copies are generated from this one record.
 | `precision_bits` | Number of binary fractional bits in the centre coordinates |
 | `iterations` | Iteration limit actually used for this image, in every mode |
 | `iteration_mode` | `standard`, `sampled` or `manual`; the URL's `iter` parameter. Pasting uses `iterations` only for `manual`; a record without this field is `standard` |
+| `coloring` | `smooth`, `binary`, `distance` or `bw` (black and white); always present, also for the default `smooth`. The URL's `color` parameter, which links omit for `smooth`. A record without this field is `smooth` |
 | `pixel_step_mantissa` | Decimal **string** of the actual `view.mantissa` Number |
 | `pixel_step_exponent` | Actual integer `view.exponent` |
 | `color_space` | `sRGB` |
@@ -78,7 +79,7 @@ The uncompressed UTF-8 `iTXt` field `XML:com.adobe.xmp` contains an XMP packet
 with `dc:description` and the namespace `https://github.com/cafe-megabyte/Mandelbrot/ns/1.0/`.
 Its properties are text elements: `mb:SchemaVersion`, `mb:Fractal`, `mb:CenterX`,
 `mb:CenterY`, `mb:ZoomExponent`, `mb:ZoomBase`, `mb:Width`, `mb:Height`,
-`mb:ImaginaryAxis`, `mb:PixelMapping`, `mb:PrecisionBits`, `mb:Iterations`, `mb:IterationMode`,
+`mb:ImaginaryAxis`, `mb:PixelMapping`, `mb:PrecisionBits`, `mb:Iterations`, `mb:IterationMode`, `mb:Coloring`,
 `mb:PixelStepMantissa`, `mb:PixelStepExponent`, `mb:ColorSpace` and `mb:ICCProfile`.
 In particular, coordinates have no floating-point RDF datatype.
 

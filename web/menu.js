@@ -2,7 +2,7 @@
 // coordinate entry.
 // The dialog lives outside the viewport element, so navigation never sees its
 // pointer, wheel or keyboard events. It is built lazily on first use.
-import {ITERATION_MODES, MANUAL_ITERATIONS, iterationParameter, validManualIterations} from './view.js';
+import {COLOURINGS, ITERATION_MODES, MANUAL_ITERATIONS, colouringParameter, iterationParameter, validColouring, validManualIterations} from './view.js';
 
 const COPY = {
   en: {
@@ -22,7 +22,13 @@ const COPY = {
     hintStandard: 'Calculated from the zoom', hintPending: 'Standard {s} · determined when shown',
     hintSampled: 'Standard {s} · latest escape of the sample points: {e}', hintNone: 'Standard {s} · no sample point escapes',
     below: 'Below standard ({s}): faster, more black', above: 'Above standard ({s})', equal: 'Same as standard',
-    iterationsRange: 'Enter a whole number from {min} to {max}'
+    iterationsRange: 'Enter a whole number from {min} to {max}',
+    colouring: 'Colouring', smooth: 'Smooth', binary: 'Binary decomposition', distance: 'Distance estimate',
+    bw: 'Black and white', smoothShort: 'Smooth', binaryShort: 'Binary', distanceShort: 'Distance', bwShort: 'B/W',
+    explainSmooth: 'Standard. Smooth iteration count ν = n − log₂(log|zₙ|): seamless colour bands that follow the potential almost exactly.',
+    explainBinary: 'Darker where Im zₙ is negative: the cell edges show the external rays (field lines) and level lines of the potential.',
+    explainDistance: 'Distance to the boundary of the set: bright at the boundary, darker further away; shows even the finest filaments.',
+    explainBw: 'Only black and white: the set black, everything outside it white.'
   },
   de: {
     menu: 'Mandelbrot-Menü', save: 'Bild speichern', preparing: 'PNG wird vorbereitet…', calculating: 'Wird berechnet…',
@@ -41,7 +47,13 @@ const COPY = {
     hintStandard: 'Aus dem Zoom berechnet', hintPending: 'Standard {s} · wird beim Anzeigen ermittelt',
     hintSampled: 'Standard {s} · späteste Flucht der Stützpunkte: {e}', hintNone: 'Standard {s} · kein Stützpunkt entkommt',
     below: 'Unter Standard ({s}): schneller, mehr Schwarz', above: 'Über Standard ({s})', equal: 'Entspricht dem Standard',
-    iterationsRange: 'Ganze Zahl von {min} bis {max} eingeben'
+    iterationsRange: 'Ganze Zahl von {min} bis {max} eingeben',
+    colouring: 'Färbung', smooth: 'Glatt', binary: 'Binäre Zerlegung', distance: 'Distanzschätzung',
+    bw: 'Schwarz-Weiß', smoothShort: 'Glatt', binaryShort: 'Binär', distanceShort: 'Abstand', bwShort: 'S/W',
+    explainSmooth: 'Standard. Glatte Iterationszahl ν = n − log₂(log|zₙ|): stufenlose Farbbänder, die fast exakt dem Potential folgen.',
+    explainBinary: 'Dunkler, wo Im zₙ negativ ist: Die Zellgrenzen zeigen die externen Strahlen (Feldlinien) und die Niveaulinien des Potentials.',
+    explainDistance: 'Abstand zum Rand der Menge: hell am Rand, dunkler mit wachsendem Abstand; zeigt auch feinste Filamente.',
+    explainBw: 'Nur Schwarz und Weiß: die Menge schwarz, alles außerhalb weiß.'
   }
 };
 
@@ -92,6 +104,10 @@ export function extractView(text) {
   const link = /(?:^|[^\w.-])iter\s*=\s*(standard|sampled|\d+)/i.exec(source);
   const mode = /iteration_?mode[\\"']*\s*[:=>]\s*[\\"']*\s*(standard|sampled|manual)/i.exec(source);
   const limit = /(?:^|[^\w.-])(?:mb:)?iterations[\\"']*\s*[:=>]\s*[\\"']*\s*(\d+)/i.exec(source);
+  // Links carry color=binary, color=distance or color=bw, metadata "coloring".
+  const colour = /(?:^|[^\w.-])color\s*=\s*(smooth|binary|distance|bw)\b/i.exec(source) ||
+    /coloring[\\"']*\s*[:=>]\s*[\\"']*\s*(smooth|binary|distance|bw)\b/i.exec(source);
+  if (colour) result.colouring = colour[1].toLowerCase();
   if (mode) {
     result.iterationMode = mode[1].toLowerCase();
     if (result.iterationMode === 'manual') {
@@ -107,7 +123,7 @@ export function extractView(text) {
 
 // Field values to a view target, or per-field error keys. `fromFragment` is the
 // URL parser, so typed coordinates obey exactly the same limits as links.
-export function viewInput({x, y, zoom, iterationMode = 'standard', iterations}, fromFragment) {
+export function viewInput({x, y, zoom, iterationMode = 'standard', iterations, colouring = 'smooth'}, fromFragment) {
   const errors = {}, real = parseDecimal(x), imag = parseDecimal(y), level = parseDecimal(zoom);
   const manual = iterationMode === 'manual' ? parseIterations(iterations) : null;
   if (iterationMode === 'manual' && !validManualIterations(manual)) errors.iterations = 'iterationsRange';
@@ -118,7 +134,7 @@ export function viewInput({x, y, zoom, iterationMode = 'standard', iterations}, 
   else if (!(512 + 256 * Math.ceil(Number(level)) <= 0x7fffffbf)) errors.zoom = 'zoomLarge';
   if (Object.keys(errors).length) return {errors};
   // The typed digits are the shortest link that restores exactly this view.
-  const fragment = `#x=${real}&y=${imag}&zoom=${level.replace(/^-/, '')}${iterationParameter(iterationMode, manual)}`;
+  const fragment = `#x=${real}&y=${imag}&zoom=${level.replace(/^-/, '')}${iterationParameter(iterationMode, manual)}${colouringParameter(colouring)}`;
   const target = fromFragment(fragment);
   return target ? {target, fragment} : {errors: {form: 'invalid'}};
 }
@@ -130,6 +146,7 @@ const ICONS = {
   fullscreen: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5',
   overview: 'M5 4h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM14.5 9a1 1 0 1 0 0 2a1 1 0 0 0 0-2z',
   coordinates: 'M12 3v4M12 17v4M3 12h4M17 12h4M12 8a4 4 0 1 0 0 8a4 4 0 0 0 0-8z',
+  colouring: 'M12 3a9 9 0 1 0 0 18c1.1 0 2-.9 2-2c0-.5-.2-1-.5-1.3c-.3-.4-.5-.8-.5-1.3c0-1.1.9-2 2-2h2.4A4.6 4.6 0 0 0 21 9.8C21 6 16.9 3 12 3zM7.5 12.5a1 1 0 1 0 0-2a1 1 0 0 0 0 2zM10 8.5a1 1 0 1 0 0-2a1 1 0 0 0 0 2zM14.5 8.5a1 1 0 1 0 0-2a1 1 0 0 0 0 2z',
   close: 'M6 6l12 12M18 6L6 18'
 };
 const STYLE = `
@@ -174,6 +191,14 @@ dialog.mandelbrot-menu,dialog.mandelbrot-menu *{touch-action:pan-y;overscroll-be
   color:inherit;font:inherit;cursor:pointer}
 .mandelbrot-menu .mm-buttons button[type=submit]{background:#b4ffff;border-color:#b4ffff;color:#05262a;font-weight:500}
 .mandelbrot-menu :focus-visible{outline:2px solid #b4ffff;outline-offset:-2px}
+.mandelbrot-menu .mm-colourings{padding:16px 18px 18px}
+.mandelbrot-menu .mm-colourings h2{margin:0 0 10px;font-size:13px;font-weight:400;color:rgba(244,247,255,.75)}
+.mandelbrot-menu .mm-option{display:block;width:100%;margin:0 0 8px;padding:10px 12px;border-radius:8px;border:1px solid rgba(255,255,255,.2);
+  background:none;color:inherit;font:inherit;text-align:left;cursor:pointer;box-sizing:border-box}
+.mandelbrot-menu .mm-option:hover{background:rgba(255,255,255,.07)}
+.mandelbrot-menu .mm-option[aria-pressed=true]{border-color:#b4ffff;box-shadow:inset 0 0 0 1px #b4ffff}
+.mandelbrot-menu .mm-option strong{display:block;font-weight:500}
+.mandelbrot-menu .mm-option span{display:block;margin-top:2px;font-size:12px;color:rgba(244,247,255,.75)}
 @media (max-width:599px){
   dialog.mandelbrot-menu{width:100%;max-width:100%;margin:auto 0 0;border-radius:14px 14px 0 0;border-width:1px 0 0;
     padding-bottom:env(safe-area-inset-bottom)}
@@ -184,7 +209,7 @@ dialog.mandelbrot-menu,dialog.mandelbrot-menu *{touch-action:pan-y;overscroll-be
 export function createMenu(api) {
   const text = COPY[api.language] || COPY.en, documentRef = api.document || document;
   let style, dialog, actions, form, items = {}, fields = {}, notes = {}, timer = 0, closeTimer = 0, disposed = false;
-  let iterationMode = 'standard', modeButtons = {}, explain;
+  let iterationMode = 'standard', modeButtons = {}, explain, colourings, colourButtons = {}, formColouring = 'smooth';
   const numberFormat = new Intl.NumberFormat(api.language === 'de' ? 'de-DE' : 'en-US');
   const format = value => numberFormat.format(value);
   const fill = (template, values) => template.replace(/\{(\w+)\}/g, (_, key) => values[key]);
@@ -305,6 +330,7 @@ export function createMenu(api) {
     item('fullscreen', text.fullscreen, () => { api.toggleFullscreen(); close(); });
     item('overview', text.overview, () => { close(); api.showOverview(); });
     item('coordinates', text.coordinates, showForm);
+    item('colouring', text.colouring, showColourings);
     const separator = documentRef.createElement('div'); separator.className = 'mm-separator'; actions.append(separator);
     item('close', text.close, close);
     form = documentRef.createElement('form'); form.noValidate = true; form.hidden = true;
@@ -325,7 +351,23 @@ export function createMenu(api) {
       }
     });
     fields.zoom.addEventListener('input', () => { zoomHint(); refreshIterations(); });
-    dialog.append(actions, form); documentRef.body.append(dialog);
+    colourings = documentRef.createElement('div'); colourings.className = 'mm-colourings'; colourings.hidden = true;
+    const heading = documentRef.createElement('h2'); heading.id = 'mandelbrot-menu-colouring'; heading.textContent = text.colouring;
+    const group = documentRef.createElement('div'); group.setAttribute('role', 'group'); group.setAttribute('aria-labelledby', heading.id);
+    for (const name of COLOURINGS) {
+      const button = documentRef.createElement('button'); button.type = 'button'; button.className = 'mm-option';
+      const title = documentRef.createElement('strong'); title.textContent = text[name];
+      const detail = documentRef.createElement('span'); detail.textContent = text[`explain${name[0].toUpperCase()}${name.slice(1)}`];
+      button.append(title, detail);
+      // The choice applies at once: only the colouring of the current view changes.
+      button.addEventListener('click', () => { close(); api.setColouring?.(name); });
+      group.append(button); colourButtons[name] = button;
+    }
+    const colourBack = documentRef.createElement('div'); colourBack.className = 'mm-buttons';
+    const backButton = documentRef.createElement('button'); backButton.type = 'button'; backButton.textContent = text.back;
+    backButton.addEventListener('click', showActions); colourBack.append(backButton);
+    colourings.append(heading, group, colourBack);
+    dialog.append(actions, form, colourings); documentRef.body.append(dialog);
     // A click on the backdrop targets the dialog itself; its content never does.
     dialog.addEventListener('click', event => { if (event.target === dialog) close(); });
     dialog.addEventListener('close', closed);
@@ -348,6 +390,7 @@ export function createMenu(api) {
     // A non-standard limit stays visible next to the coordinate entry.
     const current = api.currentFields?.() || {};
     const sampled = current.iterationMode === 'sampled' ? api.iterationStatus?.()?.sampled : null;
+    items.colouring.hint.textContent = text[`${validColouring(current.colouring) ? current.colouring : 'smooth'}Short`];
     items.coordinates.hint.textContent = current.iterationMode === 'manual' ? `${text.manual} · ${format(current.manualIterations)}`
       : current.iterationMode === 'sampled' ? (sampled ? `${text.sampled} · ${format(sampled.iterations)}` : text.sampled) : '';
     // A zoom video needs a zoom; at the start view there is nothing to show.
@@ -371,7 +414,13 @@ export function createMenu(api) {
     dialog.classList.remove('mm-form-view');
   }
   function showActions() {
-    dialog.classList.remove('mm-form-view'); form.hidden = true; actions.hidden = false; update();
+    dialog.classList.remove('mm-form-view'); form.hidden = true; colourings.hidden = true; actions.hidden = false; update();
+  }
+  function showColourings() {
+    const current = api.currentFields?.() || {};
+    const selected = validColouring(current.colouring) ? current.colouring : 'smooth';
+    for (const [name, button] of Object.entries(colourButtons)) button.setAttribute('aria-pressed', String(name === selected));
+    actions.hidden = true; form.hidden = true; colourings.hidden = false; colourButtons[selected].focus();
   }
   function showForm() {
     const current = api.currentFields();
@@ -381,6 +430,8 @@ export function createMenu(api) {
     const mode = ITERATION_MODES.includes(current.iterationMode) ? current.iterationMode : 'standard';
     fields.iterations.value = mode === 'manual' ? format(current.manualIterations) : '';
     setIterationMode(mode, false);
+    // The form keeps the view's colouring unless a pasted view brings its own.
+    formColouring = validColouring(current.colouring) ? current.colouring : 'smooth';
     dialog.classList.add('mm-form-view'); actions.hidden = true; form.hidden = false;
     for (const control of Object.values(fields)) fit(control);
     fields.x.focus(); fields.x.setSelectionRange?.(0, fields.x.value.length);
@@ -408,7 +459,10 @@ export function createMenu(api) {
       if (found.iterationMode === 'manual') fields.iterations.value = format(Number(found.iterations));
       clearError('iterations'); setIterationMode(found.iterationMode || 'standard', false);
       if (found.iterationMode) names.push(text.iterationCount);
-    }
+      // Likewise its colouring; a view without one has the standard colouring.
+      formColouring = found.colouring || 'smooth';
+      if (found.colouring) names.push(text.colouring);
+    } else if (found.colouring) { formColouring = found.colouring; names.push(text.colouring); }
     zoomHint(); refreshIterations();
     notes.paste.classList.toggle('mm-error', !names.length && !!fields.paste.value.trim());
     notes.paste.textContent = names.length ? `${text.found} ${names.join(', ')}` : fields.paste.value.trim() ? text.nothing : '';
@@ -422,7 +476,7 @@ export function createMenu(api) {
   }
   function apply() {
     const {target, fragment, errors} = viewInput({x: fields.x.value, y: fields.y.value, zoom: fields.zoom.value,
-      iterationMode, iterations: fields.iterations.value}, api.fromFragment);
+      iterationMode, iterations: fields.iterations.value, colouring: formColouring}, api.fromFragment);
     if (errors) {
       for (const [name, key] of Object.entries(errors)) {
         fields[name]?.setAttribute('aria-invalid', 'true');

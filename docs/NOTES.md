@@ -88,6 +88,44 @@ Updated 15 November 2026. Keep this file brief; generated reports belong in
   device's memory limit (no `deviceMemory`/`performance.memory` in Safari);
   the size estimate is bitrate x duration (VideoToolbox keeps to it).
 
+## Colourings (4 Dec)
+
+Menu "Färbung"/"Colouring": `smooth` (default, the core's palette colouring),
+`binary` (binary decomposition), `distance` (distance estimate) and `bw`
+(black and white). URL `&color=binary|distance|bw`, nothing for `smooth`, so old links stay valid and are
+generated unchanged. Metadata always records `coloring` (default included).
+
+- The default WASM modules are byte-identical to builds before this feature
+  (compared `.wasm` and `.s`). `engine-{scalar,simd}-raw.wasm` are built from the
+  same sources with `-DMANDELBROT_RAW`: `ESCAPE`/`KEEP` (mandelbrot.c) and
+  `CERTIFIED` (deep-zoom.c) store n in `output[]` and z_n as floats instead of a
+  colour. The orbit loops are untouched; deep pixels pass the same colour
+  certificate, so every stage does the same work. The app loads the raw module
+  on first use. `tests/raw-check.js`: n and z_n give the default module's palette
+  index for every pixel (shallow and deep to 2^-1600).
+- `web/colouring.js` continues each orbit from z_n to |z| > 2^16 (= escape radius
+  2^16), then: binary darkens cells with Im z_N < 0 (rays and equipotentials);
+  distance uses d = 1/(ln2 |grad nu|) pixels from central differences of nu. The
+  distance jobs are at most 254 x 62 and render a one-pixel apron (no tile seams);
+  splits stop at 8 rows. Measured at zoom 2^-100: binary as fast as smooth,
+  distance ~18% slower.
+- `bw` (black and white, `&color=bw`): the default module's output, every
+  non-black pixel made white in the worker (`blackWhite`); the set stays black.
+  The palette contains no black, so the set is exactly the core's interior.
+- Distance tiles (254 wide) cross the 1024-pixel display surfaces; `putPixels`
+  (app.js) splits them by surface column. Before that fix frames wider than 1024
+  pixels showed dark vertical bars (seen in Firefox on a wide window).
+- Binary decomposition is antisymmetric under conjugation: no mirrored rows.
+- The navigation preview follows the colouring. WebGPU: uniform `mode` (0
+  smooth, unchanged; 1 binary; 2 distance from the derivative dz/dc, d = |z| ln|z|
+  / (|dz/dc| spacing), the limit of the final render's finite differences; 3 bw).
+  WASM fallback: binary/distance use the raw module (sent once per preview worker
+  after the app loaded it; no deep preview before that) and `colourTile` over the
+  whole preview, bw uses `blackWhite`. Checked in headless Chrome: GPU and WASM
+  previews agree for all four modes.
+- Not yet: in videos the distance is measured in keyframe pixels, so adjacent keyframes
+  (2^delta apart) may differ slightly in brightness at their seam (unverified).
+
 ## Iteration limit modes (15 Nov)
 
 Why sampling exists: the tip of the main cardioid (cusp at x=0.25) "disappeared"

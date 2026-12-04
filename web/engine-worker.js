@@ -1,6 +1,30 @@
 import {writeCentre} from './view.js';
+import {apronRegion, blackWhite, colourTile, usesRaw} from './colouring.js';
 
 let engine, configuration, configuredGeneration = -1, referenceGeneration = -1, precisionBits = 0;
+// The default module colours in the core. Binary decomposition and distance
+// use the raw module (n and z_n per pixel, see web/colouring.js). One instance
+// at a time: switching drops the other, with its deep workspace.
+let modules = {}, engineKind = null, engineOptions, rawScratch;
+function instantiate(kind) {
+  const module = modules[kind];
+  if (!module) throw new Error('Missing WASM module');
+  if (WebAssembly.Module.imports(module).length) throw new Error('Unexpected WASM imports');
+  const instance = new WebAssembly.Instance(module, {}).exports;
+  if (instance.abi_version() !== 1 || instance.tile_width() !== 256 || instance.tile_height() !== 64 ||
+      (kind === 'raw') !== !!instance.raw_format) throw new Error('Unsupported WASM ABI');
+  if (engineOptions !== undefined) instance.deep_set_options(engineOptions);
+  // Split calls after a local reference is built so setup can be timed
+  // separately (scheduler telemetry only; results are unchanged).
+  instance.deep_set_reference_pause?.(1);
+  return instance;
+}
+function select(view) {
+  const kind = usesRaw(view?.colouring) ? 'raw' : 'plain';
+  if (kind === engineKind) return;
+  engine = instantiate(kind); engineKind = kind;
+  configuredGeneration = referenceGeneration = -1; precisionBits = 0;
+}
 const statExports = {
   skipped: 'deep_stat_skipped', fallbacks: 'deep_stat_fallbacks',
   ddFallbacks: 'deep_stat_dd_fallbacks', fixedIterations: 'deep_stat_fixed_iterations',
@@ -56,17 +80,12 @@ function configure(data) {
 self.onmessage = ({data}) => {
   try {
     if (data.type === 'init') {
-      if (WebAssembly.Module.imports(data.module).length) throw new Error('Unexpected WASM imports');
-      engine = new WebAssembly.Instance(data.module, {}).exports;
-      if (engine.abi_version() !== 1 || engine.tile_width() !== 256 || engine.tile_height() !== 64)
-        throw new Error('Unsupported WASM ABI');
-      if (data.engineOptions !== undefined) engine.deep_set_options(data.engineOptions);
-      // Split calls after a local reference is built so setup can be timed
-      // separately (scheduler telemetry only; results are unchanged).
-      engine.deep_set_reference_pause?.(1);
+      modules = {plain: data.module, raw: data.rawModule}; engineOptions = data.engineOptions;
+      engine = instantiate('plain'); engineKind = 'plain';
       self.postMessage({type: 'ready'});
       return;
     }
+    if (data.type === 'raw-module') { modules.raw = data.module; return; }
     if (!engine) throw new Error('Render worker is not initialized');
     if (data.type === 'configure') {
       configuration = data;
@@ -74,6 +93,7 @@ self.onmessage = ({data}) => {
       return;
     }
     if (data.type === 'reference') {
+      select(data.view);
       precisionBits = Math.max(data.bits, requestedPrecision(data.precisionHint));
       if (!engine.deep_allocate(precisionBits, data.view.iterations)) throw new Error('Deep zoom memory exhausted');
       if (data.buffer.byteLength !== engine.deep_data_size()) throw new Error('Invalid deep zoom reference size');
@@ -103,6 +123,7 @@ self.onmessage = ({data}) => {
     }
     if (data.type !== 'render') return;
     const started = performance.now();
+    select((configuration?.generation === data.generation ? configuration : data).view);
     configure(data);
     const view = configuration.view;
     if (view?.deep) growPrecision(Math.max(requestedPrecision(configuration.precisionHint),
@@ -111,10 +132,14 @@ self.onmessage = ({data}) => {
     const stats = Object.fromEntries(Object.keys(statExports).map(name => [name, 0]));
     stats.retries = stats.preservedPixels = stats.discardedPixels = 0;
     let bytes, retryMilliseconds = 0, setupMilliseconds = 0, resume = false;
+    // Raw colourings may compute a one-pixel apron around the tile.
+    const raw = engineKind === 'raw';
+    const region = raw ? apronRegion(view.colouring, data, configuration.frameWidth, configuration.frameHeight)
+      : {x: data.x, y: data.y, width: data.width, height: data.height};
     for (;;) {
       const attemptStarted = performance.now();
       bytes = view?.deep ? (resume ? engine.deep_render_tile_resume : engine.deep_render_tile)
-        (data.x, data.y, data.width, data.height) : engine.render_tile(data.x, data.y, data.width, data.height);
+        (region.x, region.y, region.width, region.height) : engine.render_tile(region.x, region.y, region.width, region.height);
       const attemptMilliseconds = performance.now() - attemptStarted;
       if (stats.retries) retryMilliseconds += attemptMilliseconds;
       if (view?.deep) for (const [name, exported] of Object.entries(statExports))
@@ -132,7 +157,19 @@ self.onmessage = ({data}) => {
     if (!bytes) throw new Error('Invalid render tile');
     const computedAt = performance.now();
     const buffer = data.buffer || new ArrayBuffer(256 * 64 * 4);
-    new Uint8Array(buffer, 0, bytes).set(new Uint8Array(engine.memory.buffer, engine.output_address(), bytes));
+    if (raw) {
+      const pixels = region.width * region.height, memory = engine.memory.buffer;
+      rawScratch ||= new Float64Array(256 * 64);
+      colourTile(view.colouring, new Uint8Array(buffer, 0, data.width * data.height * 4),
+        new Uint32Array(memory, engine.output_address(), pixels), new Float32Array(memory, engine.raw_real_address(), pixels),
+        new Float32Array(memory, engine.raw_imag_address(), pixels), region.width, region.height,
+        {centreReal: view.centreReal, centreImag: view.centreImag, spacing: view.mantissa * 2 ** view.exponent,
+          frameWidth: configuration.frameWidth, frameHeight: configuration.frameHeight, x: region.x, y: region.y},
+        region.inner, rawScratch);
+    } else {
+      new Uint8Array(buffer, 0, bytes).set(new Uint8Array(engine.memory.buffer, engine.output_address(), bytes));
+      if (view?.colouring === 'bw') blackWhite(new Uint32Array(buffer, 0, bytes / 4));
+    }
     const copiedAt = performance.now();
     self.postMessage({type: 'tile', generation: data.generation, x: data.x, y: data.y,
       width: data.width, height: data.height, buffer, skipped: stats.skipped, fallbacks: stats.fallbacks,
