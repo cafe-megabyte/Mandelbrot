@@ -165,7 +165,7 @@ build_web() {
     host_tool package-check -framework Foundation -framework CoreGraphics -framework ImageIO
     host_tool site-assets -framework Foundation -framework CoreGraphics -framework ImageIO
     host_tool js-runner -framework Foundation -framework JavaScriptCore
-    snapshot web core web assets build-support/patches/xcc-host-only.patch build-support/tools/package-check.m build-support/tools/site-assets.m build-support/tools/js-runner.m tests/wasm-smoke.js vendor/SOURCE_ARCHIVES.md
+    snapshot web core web assets build-support/patches/xcc-host-only.patch build-support/tools/package-check.m build-support/tools/site-assets.m build-support/tools/js-runner.m tests/wasm-smoke.js tests/nucleus-check.js vendor/SOURCE_ARCHIVES.md
     cp "$INTERNAL/state/linker/archive" "$SNAP/linker-archive"
     if [ ! -d build/web ] && [ -d "$INTERNAL/web/previous" ]; then mv "$INTERNAL/web/previous" build/web; fi
     if [ -f build/web/index.html ] && unchanged web && "$INTERNAL/host-tools/package-check" build/web; then echo 'Web app is current.'; return; fi
@@ -198,11 +198,24 @@ build_web() {
             -o "$INTERNAL/wasm/engine-$VARIANT.wasm" "$INTERNAL/wasm/objects/$VARIANT.o"
         "$INTERNAL/host-tools/js-runner" "$INTERNAL/wasm/engine-$VARIANT.wasm" tests/wasm-smoke.js
     done
+    # "Centre minibrot" (core/nucleus.c) is its own module, loaded only when
+    # that menu item is used. The engines above never include it, so their
+    # objects stay byte-identical. One scalar build suffices: it runs once.
+    "$CC" --target=wasm32-unknown-unknown -ffreestanding -fno-builtin -O3 \
+        -ffp-contract=off -fno-math-errno -std=c11 -Wall -Wextra -Werror \
+        -c web/native/nucleus-adapter.c -o "$INTERNAL/wasm/objects/nucleus.o"
+    set --
+    for NAME in nucleus_abi nucleus_allocate nucleus_input_address nucleus_digits nucleus_grow_precision nucleus_begin \
+        nucleus_real_sign nucleus_imag_sign nucleus_real nucleus_imag nucleus_exponent nucleus_error_mantissa \
+        nucleus_error_exponent nucleus_period nucleus_newton nucleus_size nucleus_shape; do set -- "$@" -e "$NAME"; done
+    "$LINKER" -nostdlib --entry-point= --stack-size=65536 "$@" \
+        -o "$INTERNAL/wasm/nucleus.wasm" "$INTERNAL/wasm/objects/nucleus.o"
+    "$INTERNAL/host-tools/js-runner" "$INTERNAL/wasm/nucleus.wasm" tests/nucleus-check.js
     RELEASE=$(/usr/bin/uuidgen | tr '[:upper:]' '[:lower:]')
     STAGE="$INTERNAL/web/staging"
     rm -rf "$STAGE"; mkdir -p "$STAGE/releases/$RELEASE"
     if [ -d build/web/releases ]; then cp -R build/web/releases/. "$STAGE/releases/"; fi
-    cp web/presentation.js web/preview.js web/preview-worker.js web/app.js web/resize-scheduler.js web/image-export.js web/png-worker.js web/png-metadata.js web/srgb-profile.js web/engine-worker.js web/view.js web/navigation.js web/menu.js web/overview.js web/video-export.js web/video-plan.js web/mp4-muxer.js web/reference-worker.js web/tile-queue.js web/colouring.js "$STAGE/releases/$RELEASE/"
+    cp web/presentation.js web/preview.js web/preview-worker.js web/app.js web/resize-scheduler.js web/image-export.js web/png-worker.js web/png-metadata.js web/srgb-profile.js web/engine-worker.js web/view.js web/navigation.js web/menu.js web/overview.js web/video-export.js web/video-plan.js web/mp4-muxer.js web/reference-worker.js web/tile-queue.js web/colouring.js web/nucleus.js web/nucleus-worker.js "$STAGE/releases/$RELEASE/"
     cp "$INTERNAL/wasm/"*.wasm "$STAGE/releases/$RELEASE/"
     cp "$INTERNAL/toolchain/xcc/source/LICENSE" "$STAGE/releases/$RELEASE/XCC-LICENSE.txt"
     printf '%s\n' "$RELEASE" > "$STAGE/release.txt"

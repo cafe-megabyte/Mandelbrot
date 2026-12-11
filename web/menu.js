@@ -1,5 +1,5 @@
-// One tap/click menu: save, copy URL, full screen, location overview and exact
-// coordinate entry.
+// One tap/click menu: save, copy URL, full screen, location overview, centring
+// the nearest minibrot and exact coordinate entry.
 // The dialog lives outside the viewport element, so navigation never sees its
 // pointer, wheel or keyboard events. It is built lazily on first use.
 import {COLOURINGS, ITERATION_MODES, MANUAL_ITERATIONS, colouringParameter, iterationParameter, validColouring, validManualIterations} from './view.js';
@@ -9,7 +9,7 @@ const COPY = {
     menu: 'Mandelbrot menu', save: 'Save image', preparing: 'Preparing PNG…', calculating: 'Calculating…',
     video: 'Zoom video', videoHint: 'MP4', videoZoom: 'Zoom in first',
     copy: 'Copy URL', copied: 'Copied', copyFailed: "Couldn't copy", fullscreen: 'Full screen',
-    exitFullscreen: 'Exit full screen', overview: 'Show location', coordinates: 'Enter coordinates', close: 'Close', percent: '%',
+    exitFullscreen: 'Exit full screen', overview: 'Show location', minibrot: 'Centre minibrot', coordinates: 'Enter coordinates', close: 'Close', percent: '%',
     x: 'Centre x', y: 'Centre y', zoom: 'Zoom (power of 2)', paste: 'Paste a URL or image metadata',
     pastePlaceholder: 'https://…#x=…&y=…&zoom=… or {"center_x": …}', found: 'Found:', nothing: 'No coordinates found',
     show: 'Show', back: 'Back', number: 'Enter a number', zoomRange: 'Enter a zoom of 0 or more',
@@ -34,7 +34,7 @@ const COPY = {
     menu: 'Mandelbrot-Menü', save: 'Bild speichern', preparing: 'PNG wird vorbereitet…', calculating: 'Wird berechnet…',
     video: 'Zoomfahrt als Video', videoHint: 'MP4', videoZoom: 'Erst hineinzoomen',
     copy: 'URL kopieren', copied: 'Kopiert', copyFailed: 'Kopieren fehlgeschlagen', fullscreen: 'Vollbild',
-    exitFullscreen: 'Vollbild beenden', overview: 'Ausschnitt zeigen', coordinates: 'Koordinaten eingeben', close: 'Schließen', percent: '\u00a0%',
+    exitFullscreen: 'Vollbild beenden', overview: 'Ausschnitt zeigen', minibrot: 'Minibrot zentrieren', coordinates: 'Koordinaten eingeben', close: 'Schließen', percent: '\u00a0%',
     x: 'Mittelpunkt x', y: 'Mittelpunkt y', zoom: 'Zoom (Zweierpotenz)', paste: 'URL oder Bild-Metadaten einfügen',
     pastePlaceholder: 'https://…#x=…&y=…&zoom=… oder {"center_x": …}', found: 'Erkannt:', nothing: 'Keine Koordinaten gefunden',
     show: 'Anzeigen', back: 'Zurück', number: 'Zahl eingeben', zoomRange: 'Zoom ab 0 eingeben',
@@ -145,6 +145,8 @@ const ICONS = {
   copy: 'M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1',
   fullscreen: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5',
   overview: 'M5 4h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM14.5 9a1 1 0 1 0 0 2a1 1 0 0 0 0-2z',
+  // Corner marks around a plus with an open centre: the marker it shows.
+  minibrot: 'M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M12 7.5v3M12 13.5v3M7.5 12h3M13.5 12h3',
   coordinates: 'M12 3v4M12 17v4M3 12h4M17 12h4M12 8a4 4 0 1 0 0 8a4 4 0 0 0 0-8z',
   colouring: 'M12 3a9 9 0 1 0 0 18c1.1 0 2-.9 2-2c0-.5-.2-1-.5-1.3c-.3-.4-.5-.8-.5-1.3c0-1.1.9-2 2-2h2.4A4.6 4.6 0 0 0 21 9.8C21 6 16.9 3 12 3zM7.5 12.5a1 1 0 1 0 0-2a1 1 0 0 0 0 2zM10 8.5a1 1 0 1 0 0-2a1 1 0 0 0 0 2zM14.5 8.5a1 1 0 1 0 0-2a1 1 0 0 0 0 2z',
   close: 'M6 6l12 12M18 6L6 18'
@@ -329,6 +331,7 @@ export function createMenu(api) {
     item('copy', text.copy, copyURL);
     item('fullscreen', text.fullscreen, () => { api.toggleFullscreen(); close(); });
     item('overview', text.overview, () => { close(); api.showOverview(); });
+    item('minibrot', text.minibrot, () => { close(); api.centreMinibrot?.(); });
     item('coordinates', text.coordinates, showForm);
     item('colouring', text.colouring, showColourings);
     const separator = documentRef.createElement('div'); separator.className = 'mm-separator'; actions.append(separator);

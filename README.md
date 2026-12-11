@@ -24,6 +24,12 @@ after its first successful installation. No external services or dependencies.
   oversampled keyframe per doubling of the zoom is calculated; the frames in
   between are scaled from it, so a 40-level zoom needs 41 keyframes instead of
   about 1,300 frames. Requires WebCodecs (current Chrome, Edge, Safari, Firefox).
+- **Centre minibrot** (menu): finds the largest minibrot near the centre of the
+  view (the lowest period within a quarter of the screen; bulbs are skipped),
+  marks it with a frame, or with a plus when it is too small to see, and after
+  confirmation centres it optically at the zoom where it fills at most half the
+  width and half the height. Runs in its own worker and module (`nucleus.wasm`,
+  loaded on first use); the render engines do not contain it.
 - `Enter` opens the menu, `F` toggles full screen, Escape closes either.
 - `R` or `Home` resets the view.
 - Right-click the completed image to copy or save a full-resolution PNG.
@@ -64,7 +70,8 @@ release is cached. Browser storage eviction can require a fresh download.
 
 ## Development
 
-- `core/`: scalar/SIMD rendering, adaptive deep-zoom arithmetic and colours.
+- `core/`: scalar/SIMD rendering, adaptive deep-zoom arithmetic and colours;
+  `core/nucleus.c` (minibrot search) is built into `nucleus.wasm` only.
 - `web/`: navigation, workers, display, PNG export and offline updates.
 - `tests/`: correctness checks, browser tools and 25 exact 4K reference regions.
 - `build-support/`, `vendor/`: offline build tools and bundled XCC sources.

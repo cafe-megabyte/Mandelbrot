@@ -24,7 +24,8 @@ INTERNAL="$PWD/build/internal"
 "$INTERNAL/host-tools/js-runner" "$INTERNAL/wasm/engine-simd.wasm" tests/presentation-check.js
 "$INTERNAL/host-tools/js-runner" "$INTERNAL/wasm/engine-simd.wasm" tests/preview-check.js
 "$INTERNAL/host-tools/js-runner" "$INTERNAL/wasm/engine-simd.wasm" tests/preview-worker-check.js
-for SOURCE in web/presentation.js web/preview.js web/preview-worker.js web/app.js web/resize-scheduler.js web/image-export.js web/png-worker.js web/png-metadata.js web/srgb-profile.js web/engine-worker.js web/view.js web/navigation.js web/menu.js web/overview.js web/video-export.js web/video-plan.js web/mp4-muxer.js web/reference-worker.js web/service-worker.js web/tile-queue.js; do
+"$INTERNAL/host-tools/js-runner" "$INTERNAL/wasm/nucleus.wasm" tests/nucleus-check.js
+for SOURCE in web/presentation.js web/preview.js web/preview-worker.js web/app.js web/resize-scheduler.js web/image-export.js web/png-worker.js web/png-metadata.js web/srgb-profile.js web/engine-worker.js web/view.js web/navigation.js web/menu.js web/overview.js web/video-export.js web/video-plan.js web/mp4-muxer.js web/reference-worker.js web/service-worker.js web/tile-queue.js web/nucleus.js web/nucleus-worker.js; do
     sed '/^import /d;s/^export //' "$SOURCE" > "$INTERNAL/tmp/js-syntax.js"
     printf 'new Function(readText("build/internal/tmp/js-syntax.js").replace(/import\\.meta/g,"({url: \\\"file:///test/\\\"})")); var testDone=true;\n' > "$INTERNAL/tmp/parse.js"
     "$INTERNAL/host-tools/js-runner" "$INTERNAL/wasm/engine-simd.wasm" "$INTERNAL/tmp/parse.js"
