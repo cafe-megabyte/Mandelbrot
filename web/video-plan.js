@@ -104,6 +104,23 @@ export function insideHole(hole, job) {
   return inside(job.y) && (job.mirrorY === null || job.mirrorY === undefined || inside(job.mirrorY));
 }
 
+// Pixels of a rectangle outside the hole. Tiles on the hole's edge are computed
+// whole, but only these count towards the keyframe's progress, which therefore
+// reaches 100% with its last tile.
+export function pixelsOutsideHole(hole, x, y, width, height) {
+  if (!hole) return width * height;
+  const across = Math.min(x + width, hole.x1) - Math.max(x, hole.x0), down = Math.min(y + height, hole.y1) - Math.max(y, hole.y0);
+  return width * height - (across > 0 && down > 0 ? across * down : 0);
+}
+
+// Whether the running keyframe deserves its own progress ring: it will take at
+// least 5 s at its pace so far. The pace counts after 1 s; without any finished
+// pixel (reference orbit, first tiles) the ring waits for 3 s.
+export const SLOW_KEYFRAME = 5000;
+export function slowKeyframe(elapsed, fraction) {
+  return fraction > 0 ? elapsed >= 1000 && elapsed / fraction >= SLOW_KEYFRAME : elapsed >= 3000;
+}
+
 // Smallest H.264 level whose frame size and macroblock rate fit.
 export function avcLevel(width, height, fps) {
   const size = Math.ceil(width / 16) * Math.ceil(height / 16), rate = size * fps;

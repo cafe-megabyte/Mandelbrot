@@ -1,10 +1,10 @@
 // Zoom video: keyframe geometry (coverage, holes, density, path) and the MP4 box layout.
 // The JavaScriptCore runner has no TextEncoder; the muxer needs UTF-8.
-const {videoPlan, zoomEase, insideHole, avcLevel, mp4Header} = new Function(
+const {videoPlan, zoomEase, insideHole, pixelsOutsideHole, slowKeyframe, avcLevel, mp4Header} = new Function(
   'class TextEncoder{encode(value){return Uint8Array.from(unescape(encodeURIComponent(value)),c=>c.charCodeAt(0));}}\n' +
   readText('web/video-plan.js').replace(/^export /gm, '') + '\n' +
   readText('web/mp4-muxer.js').replace(/^export /gm, '') +
-  '\nreturn {videoPlan, zoomEase, insideHole, avcLevel, mp4Header};')();
+  '\nreturn {videoPlan, zoomEase, insideHole, pixelsOutsideHole, slowKeyframe, avcLevel, mp4Header};')();
 const assert = (ok, message) => { if (!ok) throw new Error(message); };
 let checks = 0;
 
@@ -28,6 +28,20 @@ const cases = [
   {width: 1920, height: 1080, zoom: 25.5, offset: {x: 0.3, y: -0.1}, quality: 0.5},
   {width: 720, height: 1280, zoom: 2, offset: {x: -0.4, y: 0.2}, quality: 0.5, fps: 60}
 ];
+// Keyframe progress: the tiles that are sent add up to exactly 100%.
+for (const options of cases) for (const {width, height, hole} of videoPlan({fps: 30, ...options}).keyframes) {
+  let sum = 0;
+  for (let y = 0; y < height; y += 64) for (let x = 0; x < width; x += 256) {
+    const tile = {x, y, width: Math.min(256, width - x), height: Math.min(64, height - y)};
+    if (!insideHole(hole, tile)) sum += pixelsOutsideHole(hole, x, y, tile.width, tile.height);
+  }
+  const target = width * height - (hole ? (hole.x1 - hole.x0) * (hole.y1 - hole.y0) : 0);
+  assert(Math.abs(sum / target - 1) < 1e-9, `keyframe progress ends at ${sum / target}`);
+  ++checks;
+}
+assert(!slowKeyframe(900, 0.01) && !slowKeyframe(1000, 0.5) && slowKeyframe(1000, 0.2) && slowKeyframe(60000, 0.99) &&
+  !slowKeyframe(2900, 0) && slowKeyframe(3000, 0) && !slowKeyframe(4500, 0.95), 'ring only for slow keyframes');
+++checks;
 for (const options of cases) {
   const plan = videoPlan({fps: 30, ...options}), label = JSON.stringify(options);
   const {width: W, height: H} = plan;

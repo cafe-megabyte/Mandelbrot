@@ -74,6 +74,13 @@ Updated 15 November 2026. Keep this file brief; generated reports belong in
 - Measured (6 cores, 1080p, sharp): zoom 14 at 720p in 3 s; zoom 42 portrait
   1080p in 2:16 (43 keyframes, 1306 frames, 109 MB).
 - Default 60 fps (30 Nov).
+- Progress runs from fine to coarse: ring, keyframe count, video bar with the
+  overall percentage. Ring (14 Dec): completed share of the current keyframe, shown once it
+  will take 5 s or more at its pace so far (`slowKeyframe`). It displays the
+  pixel count the renderer already reported every 100 ms; workers, tile queue and
+  WASM are unchanged. `pixelsOutsideHole` counts edge tiles of a hole only
+  outside it; before, the share reached 100% too early. The share is pixels, not
+  time, and stays at 0% during the reference orbit.
 - Large videos on iPhone (30 Nov): the whole H.264 stream used to sit in memory
   and `new File([header, ...chunks])` copied it again (WebKit's BlobBuilder
   joins buffers into one growing vector), so a ~1 GB video needed 2-3 GB at the

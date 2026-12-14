@@ -5,10 +5,11 @@
 import {createView, probeLimit, probePoints, sampledIterations, standardIterations} from './view.js';
 import {createTileQueue} from './tile-queue.js';
 import {createPngMetadata} from './png-metadata.js';
-import {VIDEO_START, avcLevel, insideHole, videoPlan} from './video-plan.js';
+import {VIDEO_START, avcLevel, insideHole, pixelsOutsideHole, slowKeyframe, videoPlan} from './video-plan.js';
 import {mp4Header} from './mp4-muxer.js';
 import {usesRaw} from './colouring.js';
 
+const SVG = 'http://www.w3.org/2000/svg';
 const TILE_BYTES = 256 * 64 * 4, SURFACE_SIZE = 1024;
 // Neighbouring surfaces overlap by up to APRON pixels when drawn, so scaled
 // edges never let the black background through.
@@ -33,12 +34,13 @@ const COPY = {
     summary: '{d} · {f} frames from {k} calculated keyframes of {w} × {h} pixels',
     unsupported: 'This browser cannot encode H.264 video at this size.', checking: 'Checking the video encoder…',
     create: 'Create video', cancel: 'Cancel', close: 'Close', save: 'Save video',
-    running: 'Creating video…', keyframe: '{p}% · keyframe {i} of {n}', probing: '{p}% · keyframe {i} of {n} · sampling the iteration limit',
-    reference: '{p}% · keyframe {i} of {n} · reference orbit', frames: 'Video: {f} of {t} frames · {e}',
+    running: 'Creating video…', keyframe: 'Keyframe {i} of {n}', probing: 'Keyframe {i} of {n} · sampling the iteration limit',
+    reference: 'Keyframe {i} of {n} · reference orbit', frames: 'Video: {p}% · {f} of {t} frames · {e}',
+    current: 'Current keyframe', percent: '{p}%',
     keepOpen: 'Keep this page open until the video is finished.',
     done: 'Video ready', doneDetail: '{w} × {h} · {d} · {b} · calculated in {e}',
     failed: "The video couldn't be created", memory: 'Not enough memory for this resolution. Try a smaller one.',
-    size: 'about {b}', framesSize: 'Video: {f} of {t} frames · {b} · {e}',
+    size: 'about {b}', framesSize: 'Video: {p}% · {f} of {t} frames · {b} · {e}',
     large: 'About {b}: too large for a phone or tablet to save to Photos – the share sheet needs the whole video in memory, and when that runs out the page just reloads. It will be downloaded to the Files app instead. 30 fps, a lower resolution or a faster speed make it smaller.',
     noDisk: 'This browser cannot write the video to temporary storage, so it is kept in memory while it is created. On a phone or tablet the page may reload before it is finished.',
     downloadHint: 'Too large for the share sheet: the video is downloaded to the Files app (Downloads). From there it can be saved to Photos.',
@@ -53,12 +55,13 @@ const COPY = {
     summary: '{d} · {f} Bilder aus {k} berechneten Schlüsselbildern mit {w} × {h} Pixeln',
     unsupported: 'Dieser Browser kann H.264-Video in dieser Größe nicht kodieren.', checking: 'Video-Encoder wird geprüft…',
     create: 'Video erstellen', cancel: 'Abbrechen', close: 'Schließen', save: 'Video speichern',
-    running: 'Video wird erstellt…', keyframe: '{p} % · Schlüsselbild {i} von {n}', probing: '{p} % · Schlüsselbild {i} von {n} · Iterationsgrenze wird ermittelt',
-    reference: '{p} % · Schlüsselbild {i} von {n} · Referenzorbit', frames: 'Video: {f} von {t} Bildern · {e}',
+    running: 'Video wird erstellt…', keyframe: 'Schlüsselbild {i} von {n}', probing: 'Schlüsselbild {i} von {n} · Iterationsgrenze wird ermittelt',
+    reference: 'Schlüsselbild {i} von {n} · Referenzorbit', frames: 'Video: {p} % · {f} von {t} Bildern · {e}',
+    current: 'Aktuelles Schlüsselbild', percent: '{p} %',
     keepOpen: 'Diese Seite bitte geöffnet lassen, bis das Video fertig ist.',
     done: 'Video fertig', doneDetail: '{w} × {h} · {d} · {b} · berechnet in {e}',
     failed: 'Das Video konnte nicht erstellt werden', memory: 'Nicht genug Speicher für diese Auflösung. Bitte eine kleinere wählen.',
-    size: 'ca. {b}', framesSize: 'Video: {f} von {t} Bildern · {b} · {e}',
+    size: 'ca. {b}', framesSize: 'Video: {p} % · {f} von {t} Bildern · {b} · {e}',
     large: 'Ca. {b} – zu groß, um es auf Smartphone oder Tablet in Fotos zu sichern: Das Teilen-Menü braucht das ganze Video im Arbeitsspeicher, und reicht der nicht, lädt die Seite einfach neu. Es wird deshalb in die Dateien-App geladen. Kleiner wird es mit 30 fps, geringerer Auflösung oder schnellerem Tempo.',
     noDisk: 'Dieser Browser kann das Video nicht in einen Zwischenspeicher schreiben, es bleibt beim Erstellen im Arbeitsspeicher. Auf Smartphone oder Tablet kann die Seite deshalb vorher neu laden.',
     downloadHint: 'Zu groß für das Teilen-Menü: Das Video wird in die Dateien-App geladen (Downloads). Von dort lässt es sich in Fotos sichern.',
@@ -91,6 +94,13 @@ dialog.mandelbrot-video,dialog.mandelbrot-video *{touch-action:pan-y;overscroll-
 .mandelbrot-video .mv-status{margin-top:10px;font-size:13px;font-variant-numeric:tabular-nums}
 .mandelbrot-video .mv-bar{height:6px;margin:10px 0;border-radius:3px;background:#3b414c;overflow:hidden}
 .mandelbrot-video .mv-fill{height:100%;background:#b4ffff;transform-origin:left;transform:scaleX(0)}
+.mandelbrot-video .mv-progress{text-align:center;text-wrap:balance}
+.mandelbrot-video .mv-ring{position:relative;width:80px;height:80px;margin:16px auto 12px;font-size:17px;font-variant-numeric:tabular-nums}
+.mandelbrot-video .mv-ring.mv-idle{visibility:hidden}
+.mandelbrot-video .mv-ring svg{display:block;width:100%;height:100%;transform:rotate(-90deg)}
+.mandelbrot-video .mv-ring circle{fill:none;stroke:#3b414c;stroke-width:4}
+.mandelbrot-video .mv-ring circle+circle{stroke:#b4ffff;stroke-dasharray:100;stroke-dashoffset:100}
+.mandelbrot-video .mv-ring span{position:absolute;inset:0;display:flex;align-items:center;justify-content:center}
 .mandelbrot-video .mv-buttons{display:flex;gap:10px;justify-content:flex-end;margin-top:18px}
 .mandelbrot-video .mv-buttons button{min-height:40px;padding:0 18px;border-radius:8px;border:1px solid rgba(255,255,255,.25);background:none;
   color:inherit;font:inherit;cursor:pointer}
@@ -285,13 +295,13 @@ function createKeyframeRenderer(api) {
         job.precisionHint = Math.max(job.precisionHint, data.precisionBits || 0);
         const pixels = new Uint8ClampedArray(data.buffer, 0, data.width * data.height * 4);
         put(job, data.x, data.y, data.width, data.height, pixels);
-        job.pixels += data.width * data.height;
+        job.pixels += pixelsOutsideHole(job.keyframe.hole, data.x, data.y, data.width, data.height);
         if (task.mirrorY !== null && task.mirrorY !== undefined) {
           const stride = data.width * 4, reflected = job.mirror.subarray(0, pixels.length);
           for (let row = 0; row < data.height; ++row)
             reflected.set(pixels.subarray(row * stride, (row + 1) * stride), (data.height - 1 - row) * stride);
           put(job, data.x, task.mirrorY, data.width, data.height, reflected);
-          job.pixels += data.width * data.height;
+          job.pixels += pixelsOutsideHole(job.keyframe.hole, data.x, task.mirrorY, data.width, data.height);
         }
         const now = performance.now();
         if (now - job.lastProgress > 100) { job.lastProgress = now; job.progress({phase: 'tiles', fraction: Math.min(1, job.pixels / job.target)}); }
@@ -538,7 +548,19 @@ export function createVideoExport(api) {
     elements.summary = element('p', 'mv-summary', elements.setup);
     elements.warning = element('p', 'mv-warning', elements.setup);
     elements.support = element('p', 'mv-error', elements.setup);
-    elements.progress = element('div', '', body);
+    // From fine to coarse: the current keyframe (ring, only for slow ones), the
+    // keyframes, the whole video.
+    elements.progress = element('div', 'mv-progress', body);
+    const ring = elements.ring = element('div', 'mv-ring', elements.progress);
+    ring.setAttribute('role', 'progressbar'); ring.setAttribute('aria-label', text.current);
+    ring.setAttribute('aria-valuemin', '0'); ring.setAttribute('aria-valuemax', '100');
+    const svg = documentRef.createElementNS(SVG, 'svg'); svg.setAttribute('viewBox', '0 0 48 48'); svg.setAttribute('aria-hidden', 'true');
+    for (let index = 0; index < 2; ++index) {
+      const circle = elements.arc = documentRef.createElementNS(SVG, 'circle');
+      for (const [name, value] of [['cx', 24], ['cy', 24], ['r', 21], ['pathLength', 100]]) circle.setAttribute(name, value);
+      svg.append(circle);
+    }
+    ring.append(svg); elements.percent = element('span', '', ring);
     elements.keyframes = element('p', 'mv-status', elements.progress);
     const bar = element('div', 'mv-bar', elements.progress);
     bar.setAttribute('role', 'progressbar'); bar.setAttribute('aria-valuemin', '0'); bar.setAttribute('aria-valuemax', '100');
@@ -625,8 +647,35 @@ export function createVideoExport(api) {
     URL.revokeObjectURL?.(result.url); result.store?.discard(); result = null;
   }
 
-  function status({keyframe, keyframes, phase, fraction, frames, frameCount}) {
+  // Unchanged text leaves the page alone.
+  function write(node, value) { if (node.textContent !== value) node.textContent = value; }
+  // Progress of the keyframe being calculated. This only displays what the
+  // renderer reports anyway (at most every 100 ms); the ring changes once per
+  // percent. Once shown, the ring keeps its space, so the dialog does not jump.
+  function keyframeProgress(index, fraction, finished) {
+    const now = performance.now(), ring = run.ring;
+    if (index !== undefined) {
+      if (finished) {
+        // Quick keyframes hide the ring again; the next slow one brings it back.
+        if (ring.started !== null && now - ring.started < 3000) ring.visible = false;
+        ring.started = null; ring.fraction = index === run.weights.length ? 1 : 0;
+      } else {
+        ring.started ??= now; ring.fraction = fraction || 0;
+      }
+    }
+    if (!ring.visible && ring.started !== null) ring.visible = slowKeyframe(now - ring.started, ring.fraction);
+    if (ring.visible) elements.ring.hidden = false;
+    elements.ring.classList.toggle('mv-idle', !ring.visible);
+    const percent = Math.floor(100 * ring.fraction);
+    if (!ring.visible || percent === ring.percent) return;
+    ring.percent = percent;
+    elements.arc.style.strokeDashoffset = String(100 - percent);
+    elements.percent.textContent = fill(text.percent, {p: percent});
+    elements.ring.setAttribute('aria-valuenow', String(percent));
+  }
+  function status({keyframe, keyframes, phase, fraction, frames, frameCount, finished}) {
     if (!run) return;
+    if (frames === undefined) keyframeProgress(keyframe, fraction, finished);
     if (keyframe !== undefined) {
       // Deep keyframes cost far more than shallow ones: weight each by its
       // computed pixels times its standard iteration limit.
@@ -637,16 +686,17 @@ export function createVideoExport(api) {
     if (frames !== undefined) run.frames = {frames, frameCount, bytes: run.store?.size || 0};
     // One percentage for the whole video: keyframes are nearly all of the
     // work, encoding the frames the small rest. It never moves backwards.
+    let overall = 0;
     if (run.keyframes) {
-      const overall = Math.min(1, 0.95 * run.keyframes.part + 0.05 * (run.frames ? run.frames.frames / run.frames.frameCount : 0));
+      overall = Math.min(1, 0.95 * run.keyframes.part + 0.05 * (run.frames ? run.frames.frames / run.frames.frameCount : 0));
       const {i, n, phase: current} = run.keyframes;
-      elements.keyframes.textContent = fill(current === 'probe' ? text.probing : current === 'reference' ? text.reference : text.keyframe,
-        {i: number.format(i), n: number.format(n), p: Math.floor(100 * overall)});
+      write(elements.keyframes, fill(current === 'probe' ? text.probing : current === 'reference' ? text.reference : text.keyframe,
+        {i: number.format(i), n: number.format(n)}));
       elements.fill.style.transform = `scaleX(${overall})`;
       elements.bar.setAttribute('aria-valuenow', String(Math.floor(100 * overall)));
     }
-    if (run.frames) elements.frames.textContent = fill(run.frames.bytes ? text.framesSize : text.frames, {f: number.format(run.frames.frames),
-      t: number.format(run.frames.frameCount), b: megabytes(run.frames.bytes), e: clock((performance.now() - run.started) / 1000)});
+    if (run.frames) write(elements.frames, fill(run.frames.bytes ? text.framesSize : text.frames, {p: Math.floor(100 * overall), f: number.format(run.frames.frames),
+      t: number.format(run.frames.frameCount), b: megabytes(run.frames.bytes), e: clock((performance.now() - run.started) / 1000)}));
   }
 
   async function create() {
@@ -658,8 +708,10 @@ export function createVideoExport(api) {
       return (keyframe.width * keyframe.height - hole) * standardIterations(keyframe.zoom, keyframe.width, keyframe.height);
     });
     run = {cancelled: false, started: performance.now(), renderer: null, encoder: null, store: null, frames: null, wakeLock: null,
+      ring: {started: null, fraction: 0, visible: false, percent: -1},
       weights, totalWeight: weights.reduce((sum, value) => sum + value, 0)};
     const job = run;
+    elements.ring.hidden = true;
     show('running'); buttons.cancel.focus();
     status({keyframe: 0, keyframes: current.keyframes.length, phase: 'tiles', fraction: 0, frames: 0, frameCount: current.frameCount});
     const ticker = windowRef.setInterval(() => { if (run === job) status({}); }, 1000);
@@ -709,7 +761,7 @@ export function createVideoExport(api) {
       }).then(value => {
         rendered[index] = value;
         if (index === current.keyframes.length - 1) job.finalIterations = value.view.iterations;
-        status({keyframe: index + 1, keyframes: current.keyframes.length, phase: 'tiles', fraction: 0});
+        status({keyframe: index + 1, keyframes: current.keyframes.length, phase: 'tiles', fraction: 0, finished: true});
         return value;
       });
       return pending[index];
